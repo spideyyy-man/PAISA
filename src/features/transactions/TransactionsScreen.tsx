@@ -1,0 +1,279 @@
+import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import type { CompositeScreenProps } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { FlashList } from '@shopify/flash-list';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { formatRelativeDay, monthRange, type LocalDateRange } from '../../domain/dates/localDate';
+import type { TxType } from '../../domain/transactions/transaction';
+import type { TransactionQuery, TxCursor } from '../../application/ports/repositories';
+import type { TransactionListItem } from '../../application/use-cases/transactions';
+import type { PeriodMetrics } from '../../domain/metrics/periodMetrics';
+import {
+  Card, colors, DateField, EmptyState, ErrorState, FilterChip, IconButton, MoneyText, pagePadding, BottomSheet, Button, SearchField, Segmented,
+  size, SkeletonRows, space, TransactionRow, type,
+} from '../../design-system';
+import type { AppStackParams, TabParams } from '../../app/navigation/routes';
+import { useServices } from '../../app/state/session';
+import { FiltersSheet, type Advanced } from './FiltersSheet';
+
+type Props = CompositeScreenProps<BottomTabScreenProps<TabParams, 'Transactions'>, NativeStackScreenProps<AppStackParams>>;
+type Chip = 'all' | 'unclassified' | 'income' | 'expense' | 'transfer' | 'refund' | 'pending';
+type Period = 'month' | 'last_month' | 'all' | 'custom';
+type Row = { kind: 'header'; key: string; label: string } | { kind: 'tx'; key: string; item: TransactionListItem };
+
+const CHIPS: { value: Chip; label: string }[] = [
+  { value: 'all', label: 'All' }, { value: 'unclassified', label: 'Unclassified' }, { value: 'income', label: 'Income' }, { value: 'expense', label: 'Expense' },
+  { value: 'transfer', label: 'Transfer' }, { value: 'refund', label: 'Refund' }, { value: 'pending', label: 'Pending' },
+];
+const CHIP_TYPES: Partial<Record<Chip, TxType[]>> = {
+  unclassified: ['unclassified_incoming', 'unclassified_outgoing'],
+  income: ['income'],
+  expense: ['expense'],
+  transfer: ['transfer', 'cash_withdrawal', 'cash_deposit'],
+  refund: ['refund'],
+};
+
+/** S30 / P-14. */
+export function TransactionsScreen({ navigation, route }: Props) {
+  const services = useServices();
+  const insets = useSafeAreaInsets();
+  const today = services.summaries.today();
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [text, setText] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [period, setPeriod] = useState<Period>('month');
+  const [custom, setCustom] = useState<LocalDateRange>(monthRange(today));
+  const [customOpen, setCustomOpen] = useState(false);
+  const [chip, setChip] = useState<Chip>('all');
+  const [advanced, setAdvanced] = useState<Advanced>({});
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [deepLabel, setDeepLabel] = useState<string | null>(null);
+  const [deepTypes, setDeepTypes] = useState<TxType[] | null>(null);
+
+  const [result, setResult] = useState<{ key: string; items: TransactionListItem[]; cursor: TxCursor | null; summary: PeriodMetrics | null; failed: boolean } | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [lookups, setLookups] = useState<{ accounts: Awaited<ReturnType<typeof services.accounts.listWithBalances>>; categories: Awaited<ReturnType<typeof services.catalog.listCategories>> } | null>(null);
+
+  // Incoming deep-link filters replace the current filter state (NAVIGATION_SPEC §6); applied during render, once per nonce.
+  const nonce = route.params?.nonce;
+  const [seenNonce, setSeenNonce] = useState<number | undefined>(undefined);
+  if (nonce !== seenNonce) {
+    setSeenNonce(nonce);
+    const f = route.params?.filters;
+    if (f) {
+      setChip('all');
+      setText('');
+      setDebounced('');
+      if (f.range) {
+        setPeriod('custom');
+        setCustom(f.range);
+      }
+      setAdvanced({ accountIds: f.accountIds, categoryIds: f.categoryIds, statuses: f.statuses });
+      setDeepTypes(f.types ?? null);
+      setDeepLabel(f.label ?? 'Filtered');
+    }
+  }
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(text), 250);
+    return () => clearTimeout(t);
+  }, [text]);
+
+  const range: LocalDateRange | undefined = period === 'month' ? monthRange(today) : period === 'last_month' ? services.summaries.presetRange('last_month') : period === 'custom' ? custom : undefined;
+
+  const query: TransactionQuery = {
+    text: debounced || undefined,
+    range,
+    types: deepTypes ?? CHIP_TYPES[chip],
+    statuses: chip === 'pending' ? ['pending'] : advanced.statuses,
+    accountIds: advanced.accountIds,
+    categoryIds: advanced.categoryIds,
+    sources: advanced.sources,
+    minAmount: advanced.minAmount,
+    maxAmount: advanced.maxAmount,
+  };
+  const key = JSON.stringify(query);
+
+  // First page + period summary, keyed by the query. "Loading" is derived from a key mismatch.
+  useEffect(() => {
+    let alive = true;
+    const q = JSON.parse(key) as TransactionQuery;
+    void (async () => {
+      try {
+        const page = await services.transactions.search(q, null, 50);
+        const summary = q.range ? await services.summaries.periodSummary(q.range) : null;
+        if (alive) setResult({ key, items: page.items, cursor: page.nextCursor, summary, failed: false });
+      } catch {
+        if (alive) setResult({ key, items: [], cursor: null, summary: null, failed: true });
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [key, reload, services]);
+
+  useEffect(() => services.events.subscribe((t) => (t.has('transactions') || t.has('categories') || t.has('accounts')) && setReload((n) => n + 1)), [services]);
+
+  useEffect(() => {
+    void Promise.all([services.accounts.listWithBalances(), services.catalog.listCategories(undefined, true)]).then(([accounts, categories]) => setLookups({ accounts, categories }));
+  }, [services]);
+
+  const status: 'loading' | 'ready' | 'error' = !result || result.key !== key ? 'loading' : result.failed ? 'error' : 'ready';
+  const items = useMemo(() => (status === 'ready' ? result!.items : []), [status, result]);
+  const cursor = status === 'ready' ? result!.cursor : null;
+  const summary = result && result.key === key ? result.summary : null;
+
+  const loadMore = async () => {
+    if (!cursor || loadingMore || !result) return;
+    setLoadingMore(true);
+    try {
+      const page = await services.transactions.search(query, cursor, 50);
+      setResult({ ...result, items: [...result.items, ...page.items], cursor: page.nextCursor });
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const rows: Row[] = useMemo(() => {
+    const out: Row[] = [];
+    let last = '';
+    for (const it of items) {
+      if (it.localDate !== last) {
+        out.push({ kind: 'header', key: `h-${it.localDate}`, label: formatRelativeDay(it.localDate, today) });
+        last = it.localDate;
+      }
+      out.push({ kind: 'tx', key: it.id, item: it });
+    }
+    return out;
+  }, [items, today]);
+
+  const advancedCount = (advanced.accountIds?.length ?? 0) + (advanced.categoryIds?.length ?? 0) + (advanced.statuses?.length ?? 0) + (advanced.sources?.length ?? 0) + (advanced.minAmount !== undefined ? 1 : 0) + (advanced.maxAmount !== undefined ? 1 : 0);
+  const filtered = !!debounced || chip !== 'all' || advancedCount > 0 || !!deepTypes;
+  const clearAll = () => {
+    setChip('all');
+    setAdvanced({});
+    setText('');
+    setDeepTypes(null);
+    setDeepLabel(null);
+  };
+  const open = useCallback((id: string) => navigation.navigate('TransactionDetails', { id }), [navigation]);
+
+  const listHeader = (
+    <View style={styles.headerWrap}>
+      <View style={styles.titleRow}>
+        {searchOpen ? (
+          <SearchField value={text} onChangeText={setText} placeholder="Merchant, category, account or UTR" onClose={() => { setSearchOpen(false); setText(''); }} />
+        ) : (
+          <>
+            <Text style={[type.page, { flex: 1 }]} accessibilityRole="header">
+              Transactions
+            </Text>
+            <IconButton icon="search" label="Search transactions" onPress={() => setSearchOpen(true)} />
+            <IconButton icon="sliders-horizontal" label="Filters" badge={advancedCount || undefined} onPress={() => setFiltersOpen(true)} />
+          </>
+        )}
+      </View>
+      <Segmented
+        label="Period"
+        value={period}
+        onChange={(p) => (p === 'custom' ? setCustomOpen(true) : setPeriod(p))}
+        options={[
+          { value: 'month', label: 'This month' },
+          { value: 'last_month', label: 'Last month' },
+          { value: 'all', label: 'All' },
+          { value: 'custom', label: 'Custom' },
+        ]}
+      />
+      {summary ? (
+        <Card style={styles.summary}>
+          <View style={{ flex: 1 }}>
+            <Text style={type.caption}>Income</Text>
+            <MoneyText value={summary.income} tone="income" compact />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={type.caption}>Expenses</Text>
+            <MoneyText value={summary.expenses} compact />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={type.caption}>Net</Text>
+            <MoneyText value={summary.netCashFlow} tone={summary.netCashFlow >= 0 ? 'income' : 'expense'} compact />
+          </View>
+        </Card>
+      ) : null}
+      {summary ? <Text style={[type.caption, { marginTop: -space.sm }]}>For the whole period. Transfers are not counted as income or expense.</Text> : null}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        {CHIPS.map((c) => (
+          <FilterChip key={c.value} label={c.label} selected={!deepTypes && chip === c.value} onPress={() => { setDeepTypes(null); setChip(c.value); }} />
+        ))}
+      </ScrollView>
+      {deepLabel && (deepTypes || advancedCount) ? (
+        <View style={styles.deep}>
+          <Text style={[type.captionMedium, { color: colors.lime, flex: 1 }]}>Filtered: {deepLabel}</Text>
+          <Button label="Clear" variant="ghost" onPress={clearAll} />
+        </View>
+      ) : null}
+    </View>
+  );
+
+  return (
+    <View style={[styles.root, { paddingTop: insets.top + space.sm }]}>
+      <FlashList
+        data={status === 'loading' ? [] : rows}
+        keyExtractor={(r) => r.key}
+        getItemType={(r) => r.kind}
+        ListHeaderComponent={listHeader}
+        renderItem={({ item }) =>
+          item.kind === 'header' ? (
+            <Text style={[type.captionMedium, styles.dayHeader]}>{item.label}</Text>
+          ) : (
+            <TransactionRow item={item.item} onPress={open} />
+          )
+        }
+        ListEmptyComponent={
+          status === 'loading' ? (
+            <SkeletonRows count={6} />
+          ) : status === 'error' ? (
+            <ErrorState message="Could not load transactions." onRetry={() => setReload((n) => n + 1)} />
+          ) : filtered ? (
+            <EmptyState icon="search" title="No matching transactions" body="Try a different search, period or filter." action="Clear filters" onAction={clearAll} />
+          ) : (
+            <EmptyState icon="list-checks" title="No transactions in this period" body="Record an expense, income or transfer with the + button." action="Add transaction" onAction={() => navigation.navigate('AddTransaction')} />
+          )
+        }
+        ListFooterComponent={loadingMore ? <SkeletonRows count={2} /> : !cursor && items.length > 0 ? <Text style={[type.caption, styles.end]}>End of list</Text> : null}
+        onEndReached={() => void loadMore()}
+        onEndReachedThreshold={0.5}
+        contentContainerStyle={{ paddingHorizontal: pagePadding, paddingBottom: size.tabBar + insets.bottom + space.xl }}
+      />
+      {filtersOpen ? (
+      <FiltersSheet
+        visible
+        onClose={() => setFiltersOpen(false)}
+        value={advanced}
+        onApply={(v) => { setAdvanced(v); setDeepLabel(null); }}
+        accounts={lookups?.accounts.ok ? [...lookups.accounts.value.accounts, ...lookups.accounts.value.archived] : []}
+        categories={lookups?.categories ?? []}
+      />
+      ) : null}
+      <BottomSheet visible={customOpen} onClose={() => setCustomOpen(false)} title="Custom period" footer={<Button label="Apply" onPress={() => { setPeriod('custom'); setCustomOpen(false); }} disabled={custom.start > custom.end} />}>
+        <DateField label="From" value={custom.start} onChange={(d) => setCustom({ ...custom, start: d })} />
+        <DateField label="To" value={custom.end} onChange={(d) => setCustom({ ...custom, end: d })} />
+        {custom.start > custom.end ? <Text style={[type.caption, { color: colors.danger }]}>“From” must be on or before “To”.</Text> : null}
+      </BottomSheet>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.bg },
+  headerWrap: { gap: space.lg, paddingBottom: space.sm },
+  titleRow: { flexDirection: 'row', alignItems: 'center', minHeight: 56, gap: space.xs },
+  summary: { flexDirection: 'row', gap: space.md },
+  chips: { gap: space.sm },
+  deep: { flexDirection: 'row', alignItems: 'center' },
+  dayHeader: { paddingTop: space.lg, paddingBottom: space.xs },
+  end: { textAlign: 'center', paddingVertical: space.lg },
+});

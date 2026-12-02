@@ -1,0 +1,96 @@
+import { useNavigation, type ParamListBase } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useEffect, useState } from 'react';
+import { AppState, Text, View } from 'react-native';
+import { paisaAndroid } from '../../../modules/paisa-android';
+import type { CollectionSource } from '../../application/ports/repositories';
+import { Banner, Button, Card, colors, Icon, Screen, ScreenHeader, SkeletonRows, space, Toggle, type, type IconName } from '../../design-system';
+import { useServices, useSession } from '../../app/state/session';
+import { useQuery } from '../../app/useQuery';
+
+const COPY: Record<CollectionSource, { icon: IconName; title: string; body: string }> = {
+  manual: { icon: 'pencil', title: 'Manual entry', body: 'You add transactions yourself. Always available, works offline.' },
+  csv_import: { icon: 'file-up', title: 'Bank statement import (CSV)', body: 'Import the CSV statement your bank lets you download. You review every row before anything is saved.' },
+  account_aggregator: {
+    icon: 'landmark',
+    title: 'Bank connection (Account Aggregator)',
+    body: 'Not available in this offline build. Connecting directly to Indian banks via RBI Account Aggregator requires a regulated FIU partner and TSP backend.',
+  },
+  sms: {
+    icon: 'message-square',
+    title: 'Bank SMS',
+    body: 'Not available. Google Play only allows SMS access for approved apps, and Paisa does not request it. Nothing on this phone is being read.',
+  },
+  notification: {
+    icon: 'bell',
+    title: 'Payment app notifications',
+    body: 'Reads only payment alerts from Google Pay, PhonePe, Paytm, FamApp, BHIM, and supported Indian banks. OTPs and private chats are never stored.',
+  },
+};
+
+/** S13 / S76 / P-09. Shows real permission status only; no fake "collecting" states (INTEGRATION_LIMITATIONS §5). */
+export function CollectionScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
+  const onboarding = useSession((s) => s.status) === 'onboarding';
+  const services = useServices();
+  const { state } = useQuery(() => services.catalog.collectionHealth(), ['collection']);
+  const [notifGranted, setNotifGranted] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const check = () => {
+      void paisaAndroid.isNotificationAccessEnabled().then(setNotifGranted);
+    };
+    check();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') check();
+    });
+    return () => sub.remove();
+  }, []);
+  return (
+    <Screen footer={onboarding ? <Button label="Continue" arrow="forward" onPress={() => navigation.navigate('Review')} /> : undefined}>
+      <ScreenHeader title="Transaction collection" onBack={navigation.goBack} subtitle={onboarding ? 'Step 3 of 3' : undefined} />
+      <Text style={[type.body, { color: colors.grey }]}>Choose how transactions get into Paisa. Everything stays on this phone.</Text>
+      {state.status !== 'ready' ? (
+        <SkeletonRows count={3} />
+      ) : (
+        state.data.map((h) => {
+          const c = COPY[h.source];
+          const isNotif = h.source === 'notification';
+          const unavailable = h.permissionState === 'unavailable' && !isNotif;
+          return (
+            <Card key={h.source} style={{ gap: space.sm }}>
+              <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'flex-start' }}>
+                <Icon name={c.icon} color={unavailable ? colors.disabled : colors.lime} />
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={[type.cardTitle, unavailable && { color: colors.grey }]}>{c.title}</Text>
+                  <Text style={type.caption}>{c.body}</Text>
+                  {isNotif ? (
+                    <Text style={[type.captionMedium, { color: notifGranted ? colors.lime : colors.warning }]}>
+                      {notifGranted ? 'Android notification access granted' : 'Android notification access not granted'}
+                    </Text>
+                  ) : null}
+                </View>
+                {h.source === 'manual' ? (
+                  <Text style={[type.captionMedium, { color: colors.lime }]}>Always on</Text>
+                ) : unavailable ? (
+                  <Text style={type.captionMedium}>Unavailable</Text>
+                ) : (
+                  <Toggle label={c.title} value={h.enabled} onChange={(v) => void services.catalog.setCollectionEnabled(h.source, v)} />
+                )}
+              </View>
+              {isNotif && !notifGranted ? (
+                <Button
+                  label="Open Android Notification Access"
+                  variant="secondary"
+                  icon="settings"
+                  onPress={() => void paisaAndroid.openNotificationAccessSettings()}
+                />
+              ) : null}
+            </Card>
+          );
+        })
+      )}
+      <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence waits in the Review Centre for your decision." />
+    </Screen>
+  );
+}

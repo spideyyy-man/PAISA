@@ -1,0 +1,209 @@
+import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import type { CompositeScreenProps } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useEffect } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { paisaAndroid } from '../../../modules/paisa-android';
+import { formatMonth } from '../../domain/dates/localDate';
+import { formatPaise, type Paise } from '../../domain/money/paise';
+import {
+  AccountCard, Banner, Button, Card, colors, DonutChart, EmptyState, ErrorState, Icon, IconButton, MetricCard, MoneyText, Screen,
+  SectionHeader, space, TransactionRow, type,
+} from '../../design-system';
+import { nextNonce, type AppStackParams, type TabParams } from '../../app/navigation/routes';
+import { usePreferences } from '../../app/state/preferences';
+import { useServices, useSession } from '../../app/state/session';
+import { unwrap, useQuery } from '../../app/useQuery';
+import { reconciliationLabel } from '../accounts/reconciliationLabel';
+import { CoinLoader } from './CoinLoader';
+
+type Props = CompositeScreenProps<BottomTabScreenProps<TabParams, 'Home'>, NativeStackScreenProps<AppStackParams>>;
+
+/** S20 / P-17. Every figure comes from CalculateDashboardSummary (FINANCIAL_RULES §2.3, §4). */
+export function HomeScreen({ navigation }: Props) {
+  const services = useServices();
+  const name = useSession((s) => s.vault?.displayName ?? '');
+  const privacy = usePreferences((s) => s.privacyMode);
+  const setPrefs = usePreferences((s) => s.set);
+  const { state, refetch, refreshing } = useQuery(
+    async () => ({
+      d: await unwrap(services.summaries.dashboard()),
+      n: await services.notifications.list(),
+      rem: await services.reminders.inAppReminder(),
+    }),
+    ['transactions', 'accounts', 'categories', 'collection', 'settings'],
+  );
+
+  useEffect(() => {
+    const syncNative = () => {
+      void paisaAndroid.getPendingShare().then((s) => {
+        if (s) navigation.navigate('ShareReceipt');
+      });
+      void services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item));
+      void services.reminders.syncSchedule();
+    };
+    syncNative();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') syncNative();
+    });
+    return () => sub.remove();
+  }, [navigation, services]);
+
+  const togglePrivacy = () => {
+    setPrefs({ privacyMode: !privacy });
+    void services.catalog.setSetting('privacy_mode', !privacy);
+  };
+  const toTransactions = (filters?: TabParams['Transactions']) => navigation.navigate('MainTabs', { screen: 'Transactions', params: { ...filters, nonce: nextNonce() } });
+
+  const header = (
+    <View style={styles.header}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Profile and settings" onPress={() => navigation.navigate('Settings')} style={styles.avatar}>
+        <Text style={[type.cardTitle, { color: colors.onLime }]}>{name.slice(0, 1).toUpperCase()}</Text>
+      </Pressable>
+      <View style={{ flex: 1 }}>
+        <Text style={type.caption}>Hello,</Text>
+        <Text style={type.section} numberOfLines={1}>
+          {name}
+        </Text>
+      </View>
+      <IconButton icon="bell" label="Notifications" badge={state.status === 'ready' ? state.data.n.length : undefined} onPress={() => navigation.navigate('Notifications')} />
+    </View>
+  );
+
+  if (state.status === 'loading')
+    return (
+      <Screen background tabBarSpace>
+        {header}
+        <CoinLoader />
+      </Screen>
+    );
+  if (state.status === 'error')
+    return (
+      <Screen background tabBarSpace>
+        {header}
+        <ErrorState message={state.message} onRetry={refetch} />
+      </Screen>
+    );
+
+  const d = state.data.d;
+  const m = d.metrics;
+  const reviewTotal = d.review.transactionsNeedingReview + d.review.unmatchedEvidence + d.review.openDuplicates;
+  const spendTotal = (d.topCategories.reduce((s, c) => s + c.amount, 0) + d.otherCategories) as Paise;
+  const csv = d.collection.find((c) => c.source === 'csv_import');
+
+  return (
+    <Screen background tabBarSpace onRefresh={refetch} refreshing={refreshing}>
+      {header}
+      {!d.hasAccounts ? (
+        <Card>
+          <EmptyState icon="wallet" title="Add your first account" body="Paisa calculates your balances from your accounts and the transactions you record. Nothing is shown until there is real data." action="Add account" onAction={() => navigation.navigate('AccountForm')} />
+        </Card>
+      ) : (
+        <>
+          <Card style={styles.hero}>
+            <View style={styles.heroTop}>
+              <Text style={type.caption}>Net position · calculated</Text>
+              <IconButton icon={privacy ? 'eye-off' : 'eye'} label={privacy ? 'Show amounts' : 'Hide amounts'} onPress={togglePrivacy} color={colors.grey} />
+            </View>
+            <MoneyText value={d.netPosition} style={type.money} countUp />
+            <View style={styles.heroRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={type.caption}>Assets</Text>
+                <MoneyText value={d.assets} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={type.caption}>Card outstanding</Text>
+                <MoneyText value={d.liabilities} />
+              </View>
+            </View>
+            {d.pendingTotal !== 0 ? <MoneyText value={d.pendingTotal} prefix="Pending, not in balance: " style={type.caption} tone="transfer" /> : null}
+          </Card>
+
+          <SectionHeader title={formatMonth(d.month.start)} action="Analytics" onAction={() => navigation.navigate('MainTabs', { screen: 'Analytics' })} />
+          <View style={styles.grid}>
+            <MetricCard label="Income" value={m.income} tone="income" onPress={() => toTransactions({ filters: { range: d.month, types: ['income'], label: 'Income this month' } })} />
+            <MetricCard label="Expenses" value={m.expenses} tone="expense" note={m.refunds ? (privacy ? 'after refunds' : `after ${formatPaise(m.refunds, { compactZeroPaise: true })} refunds`) : undefined} onPress={() => toTransactions({ filters: { range: d.month, types: ['expense', 'refund'], label: 'Expenses this month' } })} />
+          </View>
+          <View style={styles.grid}>
+            <MetricCard label="Net cash flow" value={m.netCashFlow} tone={m.netCashFlow >= 0 ? 'income' : 'expense'} note="Transfers not counted" />
+            <MetricCard label="Transactions" value={m.transactionCount} onPress={() => toTransactions({ filters: { range: d.month, label: 'This month' } })} />
+          </View>
+
+          {reviewTotal > 0 ? (
+            <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Review')}>
+              <Banner text={`${reviewTotal} item${reviewTotal === 1 ? '' : 's'} need${reviewTotal === 1 ? 's' : ''} your review`} />
+            </Pressable>
+          ) : null}
+
+          {state.data.rem.show ? (
+            <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Reconcile')}>
+              <Banner
+                tone="info"
+                icon="scale"
+                text={`Reconcile today: ${state.data.rem.accountNames.slice(0, 2).join(', ')}${state.data.rem.accountNames.length > 2 ? ` +${state.data.rem.accountNames.length - 2} more` : ''}`}
+              />
+            </Pressable>
+          ) : null}
+
+          <View style={styles.quick}>
+            {(['expense', 'income', 'transfer'] as const).map((t) => (
+              <Button key={t} label={t === 'expense' ? 'Expense' : t === 'income' ? 'Income' : 'Transfer'} variant="secondary" icon={t === 'expense' ? 'arrow-up-right' : t === 'income' ? 'arrow-down-left' : 'arrow-left-right'} onPress={() => navigation.navigate('AddTransaction', { type: t })} style={{ flex: 1 }} />
+            ))}
+          </View>
+
+          <SectionHeader title="Accounts" action="See all" onAction={() => navigation.navigate('MainTabs', { screen: 'Accounts' })} />
+          {d.accounts.slice(0, 4).map((a) => (
+            <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation)} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
+          ))}
+
+          <SectionHeader title="Spending" action="Details" onAction={() => navigation.navigate('MainTabs', { screen: 'Analytics' })} />
+          <Card>
+            {spendTotal > 0 ? (
+              <DonutChart
+                centerLabel="This month"
+                total={spendTotal}
+                slices={[...d.topCategories.map((c) => ({ id: c.categoryId, label: c.name, value: c.amount })), ...(d.otherCategories > 0 ? [{ id: 'other', label: 'Other', value: d.otherCategories }] : [])]}
+                onSelect={(id) => id !== 'other' && toTransactions({ filters: { range: d.month, categoryIds: [id], types: ['expense', 'refund'], label: 'Category this month' } })}
+              />
+            ) : (
+              <Text style={[type.body, { color: colors.grey }]}>No spending recorded this month yet.</Text>
+            )}
+          </Card>
+
+          <SectionHeader title="Recent" action="See all" onAction={() => toTransactions()} />
+          {d.recent.length === 0 ? <Text style={[type.body, { color: colors.grey }]}>No transactions yet. Tap + to add one.</Text> : null}
+          {d.recent.map((t) => (
+            <TransactionRow key={t.id} item={t} showDate onPress={(id) => navigation.navigate('TransactionDetails', { id })} />
+          ))}
+
+          <SectionHeader title="Collection" action="Health" onAction={() => navigation.navigate('CollectionHealth')} />
+          <Card onPress={() => navigation.navigate('CollectionHealth')} accessibilityLabel="Collection health">
+            <View style={styles.health}>
+              <Icon name="circle-check" color={colors.lime} size={20} />
+              <Text style={[type.body, { flex: 1 }]}>Manual entry working</Text>
+            </View>
+            <View style={styles.health}>
+              <Icon name="file-up" color={colors.grey} size={20} />
+              <Text style={[type.body, { flex: 1, color: colors.grey }]}>{csv?.lastSuccessAt ? `Last statement import ${new Date(csv.lastSuccessAt).toLocaleDateString('en-IN')}` : 'No statements imported'}</Text>
+            </View>
+            <View style={styles.health}>
+              <Icon name="message-square" color={colors.disabled} size={20} />
+              <Text style={[type.body, { flex: 1, color: colors.grey }]}>SMS reading not available</Text>
+            </View>
+          </Card>
+        </>
+      )}
+    </Screen>
+  );
+}
+
+const styles = StyleSheet.create({
+  header: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
+  hero: { padding: space.xl, gap: space.sm, borderWidth: 1, borderColor: colors.divider },
+  heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginVertical: -space.sm },
+  heroRow: { flexDirection: 'row', gap: space.lg, marginTop: space.sm },
+  grid: { flexDirection: 'row', gap: space.md },
+  quick: { flexDirection: 'row', gap: space.sm },
+  health: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 32 },
+});

@@ -1,0 +1,138 @@
+import { addDays, addMonths, daysBetween, monthRange, monthsBetween, startOfMonth, toLocalDate, type LocalDate, type LocalDateRange } from '../../domain/dates/localDate';
+import { categoryIncome, categorySpend, computePeriodMetrics, type PeriodMetrics } from '../../domain/metrics/periodMetrics';
+import type { Paise } from '../../domain/money/paise';
+import { ok, type Result } from '../../shared/result';
+import type { AppError } from '../../domain/errors';
+import type { CollectionHealth, ReviewCounts } from '../ports/repositories';
+import { accountUseCases, type AccountWithBalance } from './accounts';
+import type { VaultContext } from './context';
+import { transactionUseCases, type TransactionListItem } from './transactions';
+
+export type CategorySlice = { categoryId: string; name: string; icon: string; amount: Paise };
+
+export type DashboardSummary = {
+  month: LocalDateRange;
+  hasAccounts: boolean;
+  netPosition: Paise;
+  assets: Paise;
+  liabilities: Paise;
+  pendingTotal: Paise;
+  metrics: PeriodMetrics;
+  accounts: AccountWithBalance[];
+  topCategories: CategorySlice[];
+  otherCategories: Paise;
+  recent: TransactionListItem[];
+  review: ReviewCounts;
+  collection: CollectionHealth[];
+};
+
+export type MonthPoint = { month: LocalDate; income: Paise; expenses: Paise; net: Paise };
+
+export type AnalyticsResult = {
+  range: LocalDateRange;
+  metrics: PeriodMetrics;
+  months: MonthPoint[];
+  spending: CategorySlice[];
+  income: CategorySlice[];
+  /** The same number of days immediately before `range`, for "vs previous period". */
+  previous: PeriodMetrics;
+  accounts: { accountId: string; name: string; inflow: Paise; outflow: Paise; count: number }[];
+};
+
+/** The equally long period that ends the day before `range` starts. Whole months map to whole months. */
+export function previousRange(range: LocalDateRange): LocalDateRange {
+  if (range.start === startOfMonth(range.start) && range.end === monthRange(range.end).end) {
+    const n = monthsBetween(range).length;
+    return { start: addMonths(range.start, -n), end: addDays(range.start, -1) };
+  }
+  const days = daysBetween(range.start, range.end);
+  const end = addDays(range.start, -1);
+  return { start: addDays(end, -days), end };
+}
+
+export function summaryUseCases(ctx: VaultContext) {
+  const { repos, clock } = ctx;
+  const accounts = accountUseCases(ctx);
+  const transactions = transactionUseCases(ctx);
+  const today = () => toLocalDate(clock.now(), clock.tzOffsetMin());
+
+  async function slices(map: Map<string, Paise>): Promise<CategorySlice[]> {
+    const cats = new Map((await repos.categories.list({ includeArchived: true })).map((c) => [c.id, c]));
+    return [...map]
+      .filter(([, v]) => v > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([categoryId, amount]) => ({ categoryId, amount, name: cats.get(categoryId)?.name ?? 'Unknown', icon: cats.get(categoryId)?.icon ?? 'circle-help' }));
+  }
+
+  /** PAGE P-17. Every number comes from the domain rules; nothing is estimated. */
+  async function dashboard(): Promise<Result<DashboardSummary, AppError>> {
+    const month = monthRange(today());
+    const [overview, rows, recent, review, collection] = await Promise.all([
+      accounts.listWithBalances(),
+      repos.transactions.metricRows(month),
+      transactions.search({}, null, 5),
+      repos.review.counts(),
+      repos.collection.list(),
+    ]);
+    if (!overview.ok) return overview;
+    const all = await slices(categorySpend(rows));
+    const top = all.slice(0, 5);
+    const other = all.slice(5).reduce((s, c) => s + c.amount, 0) as Paise;
+    const active = overview.value.accounts;
+    return ok({
+      month,
+      hasAccounts: active.length > 0,
+      ...overview.value.totals,
+      pendingTotal: active.reduce((s, a) => s + a.pending, 0) as Paise,
+      metrics: computePeriodMetrics(rows),
+      accounts: active,
+      topCategories: top,
+      otherCategories: other,
+      recent: recent.items,
+      review,
+      collection,
+    });
+  }
+
+  async function periodSummary(range: LocalDateRange): Promise<PeriodMetrics> {
+    return computePeriodMetrics(await repos.transactions.metricRows(range));
+  }
+
+  /** PAGE P-18/P-19. Transfers never appear in income/expense series. */
+  async function analytics(range: LocalDateRange): Promise<Result<AnalyticsResult, AppError>> {
+    const rows = await repos.transactions.metricRows(range);
+    const months = monthsBetween(range).map((m) => {
+      const inMonth = rows.filter((r) => startOfMonth(r.localDate) === m);
+      const met = computePeriodMetrics(inMonth);
+      return { month: m, income: met.income, expenses: met.expenses, net: met.netCashFlow };
+    });
+    const [accts, flows, previous] = await Promise.all([
+      repos.accounts.list({ includeArchived: true }),
+      repos.transactions.accountFlows(range),
+      repos.transactions.metricRows(previousRange(range)),
+    ]);
+    const name = new Map(accts.map((a) => [a.id, a.name]));
+    return ok({
+      range,
+      metrics: computePeriodMetrics(rows),
+      previous: computePeriodMetrics(previous),
+      months,
+      spending: await slices(categorySpend(rows)),
+      income: await slices(categoryIncome(rows)),
+      accounts: flows
+        .filter((f) => f.inflow || f.outflow)
+        .map((f) => ({ ...f, name: name.get(f.accountId) ?? 'Account' }))
+        .sort((a, b) => b.inflow + b.outflow - (a.inflow + a.outflow)),
+    });
+  }
+
+  /** "This month", "Last 3 months"… resolved against today in the user's timezone. */
+  function presetRange(preset: 'month' | 'last_month' | '3m' | '6m' | '12m', anchor: LocalDate = today()): LocalDateRange {
+    if (preset === 'month') return monthRange(anchor);
+    if (preset === 'last_month') return monthRange(addMonths(anchor, -1));
+    const n = preset === '3m' ? 3 : preset === '6m' ? 6 : 12;
+    return { start: addMonths(anchor, -(n - 1)), end: monthRange(anchor).end };
+  }
+
+  return { dashboard, periodSummary, analytics, presetRange, today };
+}

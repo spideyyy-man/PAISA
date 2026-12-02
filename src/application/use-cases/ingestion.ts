@@ -1,0 +1,619 @@
+import { z } from 'zod';
+import { toLocalDate, type EpochMs } from '../../domain/dates/localDate';
+import { invariant, notFound, type AppError } from '../../domain/errors';
+import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
+import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe } from '../../domain/matching/matchScore';
+import { subtractPaise, type Paise } from '../../domain/money/paise';
+import {
+  isUnclassified,
+  normalizeReference,
+  resolveObservedStatus,
+  type Transaction,
+  type TxStatus,
+} from '../../domain/transactions/transaction';
+import {
+  parseBankSmsObservation,
+  parseNotificationObservation,
+} from '../../domain/connectivity/observationParsers';
+import { parseReceiptText } from '../../domain/connectivity/receiptParser';
+import { findPaymentAppByName, findPaymentAppByPackage } from '../../domain/connectivity/bankRegistry';
+import { sha256Hex } from '../../shared/sha256';
+import { err, ok, type Result } from '../../shared/result';
+import type { Evidence, PaymentSource, VaultRepositories } from '../ports/repositories';
+import { id, optionalId } from '../schemas';
+import { parseInput } from '../validate';
+import type { VaultContext } from './context';
+import { noonOf } from './reconciliation';
+
+export type ObservationInput = {
+  source: 'notification' | 'sms' | 'account_aggregator' | 'share_intent';
+  externalEventId?: string | null;
+  packageName?: string | null;
+  paymentAppName?: string | null;
+  sender?: string | null;
+  title?: string | null;
+  rawText: string;
+  occurredAt?: EpochMs;
+  parserVersion?: string;
+  /** Explicit accountId when known from an authorized bank provider (AA) or user-confirmed share. */
+  accountId?: string | null;
+  /** Structured fields when supplied by AA provider (overrides regex parsing). */
+  structured?: {
+    amountPaise: Paise;
+    direction: 'debit' | 'credit';
+    status: TxStatus;
+    reference?: string | null;
+    merchant?: string | null;
+    balancePaise?: Paise | null;
+    balanceType?: 'available' | 'ledger' | null;
+    availableCreditPaise?: Paise | null;
+  };
+};
+
+export type IngestionOutcome =
+  | { kind: 'duplicate_ignored'; evidenceId: string | null }
+  | { kind: 'parse_failed_needs_review'; evidenceId: string }
+  | { kind: 'matched_existing'; evidenceId: string; transactionId: string; statusUpdated: boolean }
+  | { kind: 'needs_review_candidates'; evidenceId: string; candidateCount: number }
+  | { kind: 'needs_review_ambiguous_account'; evidenceId: string; paymentSourceName: string | null }
+  | { kind: 'created_unclassified'; evidenceId: string; transactionId: string; accountId: string };
+
+/**
+ * Evidence-driven ingestion pipeline (§4, §6, §7, §11).
+ * Adapters never write directly to the ledger; every incoming record is persisted as
+ * transaction_evidence first, deduplicated idempotently, matched deterministically,
+ * and posted only as `unclassified_incoming` or `unclassified_outgoing` when new.
+ */
+export function ingestionUseCases(ctx: VaultContext) {
+  const { repos, uow, clock, ids, events } = ctx;
+
+  async function ensurePaymentSource(
+    r: VaultRepositories,
+    appName: string | null,
+    packageName: string | null,
+    now: EpochMs,
+  ): Promise<PaymentSource | null> {
+    if (!appName && !packageName) return null;
+    const known = findPaymentAppByPackage(packageName) ?? findPaymentAppByName(appName);
+    const resolvedName = known?.name ?? appName;
+    if (!resolvedName) return null;
+    const existing = await r.paymentSources.findByNameOrPackage(resolvedName, known?.packageName ?? packageName);
+    if (existing) return existing;
+    const created: Omit<PaymentSource, 'mappings'> = {
+      id: ids.uuid(),
+      name: resolvedName,
+      kind: known?.kind ?? 'upi_app',
+      packageName: known?.packageName ?? packageName ?? null,
+      lastUsedAt: now,
+      archivedAt: null,
+    };
+    await r.paymentSources.insert(created, now);
+    return { ...created, mappings: [] };
+  }
+
+  /**
+   * Resolves the underlying financial account ONLY when unambiguous evidence exists:
+   * 1. Explicit accountId (e.g. from Account Aggregator).
+   * 2. Stored-value wallet event (e.g. FamApp wallet) -> matches wallet account, never a bank account.
+   * 3. Explicit VPA alias in account_aliases.
+   * 4. Explicit last4 match (unique non-archived account with that last4).
+   * 5. Payment source has exactly 1 active non-archived mapped account (never guesses if > 1).
+   */
+  async function resolveAccountId(
+    r: VaultRepositories,
+    opts: {
+      explicitAccountId?: string | null;
+      last4: string | null;
+      vpa: string | null;
+      isStoredValueWalletEvent: boolean;
+      paymentSource: PaymentSource | null;
+    },
+  ): Promise<string | null> {
+    if (opts.explicitAccountId) {
+      const a = await r.accounts.findById(opts.explicitAccountId);
+      if (a && !a.archivedAt) return a.id;
+    }
+    if (opts.isStoredValueWalletEvent && opts.paymentSource) {
+      const all = await r.accounts.list();
+      const wallet = all.find(
+        (a) => a.kind === 'wallet' && (a.institution?.toLowerCase().includes(opts.paymentSource!.name.toLowerCase()) || a.name.toLowerCase().includes(opts.paymentSource!.name.toLowerCase())),
+      );
+      if (wallet) return wallet.id;
+      return null;
+    }
+    if (opts.vpa) {
+      const byVpa = await r.accounts.findByAlias('vpa', opts.vpa);
+      if (byVpa) return byVpa.id;
+    }
+    if (opts.last4) {
+      const byLast4 = await r.accounts.findByLast4(opts.last4);
+      if (byLast4.length === 1) return byLast4[0]!.id;
+    }
+    if (opts.paymentSource && opts.paymentSource.mappings.length === 1) {
+      const mapped = await r.accounts.findById(opts.paymentSource.mappings[0]!.accountId);
+      if (mapped && !mapped.archivedAt) return mapped.id;
+    }
+    return null;
+  }
+
+  async function ingestObservation(input: ObservationInput): Promise<Result<IngestionOutcome, AppError>> {
+    const now = clock.now();
+    const tz = clock.tzOffsetMin();
+    const occurredAt = input.occurredAt ?? now;
+    const localDate = toLocalDate(occurredAt, tz);
+
+    const parsed = input.structured
+      ? {
+          amountPaise: input.structured.amountPaise,
+          currency: 'INR' as const,
+          direction: input.structured.direction,
+          status: input.structured.status,
+          reference: normalizeReference(input.structured.reference),
+          accountHintLast4: null,
+          vpaHint: null,
+          merchant: input.structured.merchant ?? null,
+          balancePaise: input.structured.balancePaise ?? null,
+          balanceType: input.structured.balanceType ?? null,
+          paymentApp: null,
+          isStoredValueWalletEvent: false,
+          confidence: 100,
+          parseError: null,
+        }
+      : input.source === 'notification'
+        ? parseNotificationObservation({ packageName: input.packageName, title: input.title, body: input.rawText })
+        : input.source === 'share_intent'
+          ? (() => {
+              const r = parseReceiptText(input.rawText);
+              return {
+                amountPaise: r.amountPaise,
+                currency: 'INR' as const,
+                direction: r.direction,
+                status: r.status,
+                reference: r.reference,
+                accountHintLast4: r.accountHintLast4,
+                vpaHint: null,
+                merchant: r.merchant,
+                balancePaise: null,
+                balanceType: null,
+                paymentApp: null,
+                isStoredValueWalletEvent: false,
+                confidence: r.confidence,
+                parseError: !r.amountPaise ? 'Could not extract amount from receipt.' : !r.direction ? 'Could not determine debit or credit.' : null,
+              };
+            })()
+          : parseBankSmsObservation({ sender: input.sender, body: input.rawText });
+
+    const dedupeBase = [
+      input.source,
+      input.externalEventId ?? '',
+      input.accountId ?? '',
+      localDate,
+      String(parsed.amountPaise ?? ''),
+      parsed.reference ?? '',
+      input.rawText.trim(),
+    ].join('|');
+    const dedupeKey = sha256Hex(dedupeBase);
+
+    const result = await uow.run(async (r): Promise<IngestionOutcome> => {
+      if (input.externalEventId && (await r.imports.hasExternalEventId(input.source, input.externalEventId))) {
+        return { kind: 'duplicate_ignored', evidenceId: null };
+      }
+      const existingKeys = await r.imports.existingDedupeKeys(input.source, [dedupeKey]);
+      if (existingKeys.has(dedupeKey)) {
+        return { kind: 'duplicate_ignored', evidenceId: null };
+      }
+
+      const paymentSource =
+        input.source === 'notification' || input.source === 'share_intent'
+          ? await ensurePaymentSource(r, input.paymentAppName ?? parsed.paymentApp?.name ?? null, input.packageName ?? null, now)
+          : null;
+
+      const resolvedAccountId = await resolveAccountId(r, {
+        explicitAccountId: input.accountId,
+        last4: parsed.accountHintLast4,
+        vpa: parsed.vpaHint,
+        isStoredValueWalletEvent: parsed.isStoredValueWalletEvent,
+        paymentSource,
+      });
+
+      const evidenceId = ids.uuid();
+      const baseEvidence: Evidence = {
+        id: evidenceId,
+        source: input.source,
+        dedupeKey,
+        externalEventId: input.externalEventId ?? null,
+        paymentSourceId: paymentSource?.id ?? null,
+        importBatchId: null,
+        rowNumber: null,
+        rawText: input.rawText,
+        sender: input.sender ?? null,
+        receivedAt: now,
+        occurredAt,
+        localDate,
+        amount: parsed.amountPaise,
+        currency: 'INR',
+        direction: parsed.direction,
+        parsedStatus: parsed.status,
+        reference: parsed.reference,
+        accountHint: parsed.accountHintLast4 ?? parsed.vpaHint ?? null,
+        merchant: parsed.merchant,
+        balance: parsed.balancePaise,
+        balanceType: parsed.balanceType,
+        parseConfidence: parsed.confidence,
+        accountId: resolvedAccountId,
+        state: 'needs_review',
+        transactionId: null,
+        linkMethod: null,
+      };
+
+      if (!parsed.amountPaise || !parsed.direction) {
+        await r.imports.insertEvidence(baseEvidence, now);
+        return { kind: 'parse_failed_needs_review', evidenceId };
+      }
+
+      // Build candidate pool: same account if resolved, otherwise cross-account pool for cross-source UTR/amount matching
+      const probe: EvidenceProbe = {
+        amount: parsed.amountPaise,
+        direction: parsed.direction,
+        localDate,
+        reference: parsed.reference,
+        accountId: resolvedAccountId,
+        merchant: parsed.merchant,
+      };
+
+      const pool = resolvedAccountId
+        ? (await r.imports.matchPool({ accountId: resolvedAccountId, amount: parsed.amountPaise, localDate })).map((t) => ({
+            ...t,
+            hasEvidenceFromSameSource: false,
+            evidenceSources: [] as Evidence['source'][],
+          }))
+        : await r.imports.matchPoolAllAccounts({ amount: parsed.amountPaise, localDate });
+
+      // Check existing evidence on each candidate so we know if same source already linked
+      const candidatesWithSource: (CandidateTx & { hasEvidenceFromSameSource: boolean; entriesAccountIds: string[] })[] = [];
+      for (const t of pool) {
+        const evs = await r.imports.evidenceForTransaction(t.id);
+        candidatesWithSource.push({
+          id: t.id,
+          type: t.type,
+          amount: t.amount,
+          localDate: t.localDate,
+          reference: t.reference,
+          accountIds: t.entries.map((e) => e.accountId),
+          description: t.description,
+          hasEvidenceFromSameSource: evs.some((e) => e.source === input.source),
+          entriesAccountIds: t.entries.map((e) => e.accountId),
+        });
+      }
+
+      // Cross-source exact UTR + amount match even when payment app notification lacked accountId
+      let matchedTxId: string | null = null;
+      if (resolvedAccountId) {
+        const decision = decideMatch(probe, candidatesWithSource);
+        if (decision.kind === 'auto_link') matchedTxId = decision.transactionId;
+        else if (decision.kind === 'review') {
+          await r.imports.insertEvidence(baseEvidence, now);
+          for (const c of decision.candidates) {
+            await r.imports.insertCandidate({ id: ids.uuid(), evidenceId, transactionId: c.transactionId, score: c.score.score, reasons: c.score.signals, status: 'open' }, now);
+          }
+          return { kind: 'needs_review_candidates', evidenceId, candidateCount: decision.candidates.length };
+        }
+      } else if (parsed.reference) {
+        const exactCrossSource = candidatesWithSource.filter(
+          (c) => c.reference === parsed.reference && !c.hasEvidenceFromSameSource,
+        );
+        if (exactCrossSource.length === 1) {
+          matchedTxId = exactCrossSource[0]!.id;
+        }
+      }
+
+      if (matchedTxId) {
+        const existingTx = await r.transactions.findById(matchedTxId);
+        const resolvedAcc = resolvedAccountId ?? existingTx?.entries[0]?.accountId ?? null;
+        await r.imports.insertEvidence(
+          { ...baseEvidence, accountId: resolvedAcc, state: 'linked', transactionId: matchedTxId, linkMethod: 'auto_exact' },
+          now,
+        );
+        let statusUpdated = false;
+        if (existingTx && parsed.status) {
+          const resolution = resolveObservedStatus(existingTx.status, parsed.status);
+          if (resolution.changed) {
+            await r.transactions.setStatus(existingTx.id, resolution.nextStatus, now);
+            await r.audit.record({
+              id: ids.uuid(),
+              entityType: 'transaction',
+              entityId: existingTx.id,
+              action: 'status_change',
+              before: { status: existingTx.status },
+              after: { status: resolution.nextStatus },
+              reason: `evidence:${input.source}`,
+              at: now,
+            });
+            statusUpdated = true;
+          }
+        }
+        // Learn payment_source -> account mapping automatically when reliable evidence links them
+        if (paymentSource && resolvedAcc) {
+          await r.paymentSources.upsertMapping(
+            paymentSource.id,
+            { accountId: resolvedAcc, isDefault: false, vpa: parsed.vpaHint ?? null, confidence: 85, learnedFromEvidence: true, confirmedByUserAt: null },
+            ids.uuid(),
+            now,
+          );
+        }
+        return { kind: 'matched_existing', evidenceId, transactionId: matchedTxId, statusUpdated };
+      }
+
+      // If no account could be identified unambiguously, wait for user confirmation
+      if (!resolvedAccountId) {
+        await r.imports.insertEvidence(baseEvidence, now);
+        // Also surface any cross-account candidates if amount+date+merchant matched
+        for (const c of candidatesWithSource) {
+          const s = scoreMatch(probe, c);
+          if (s && s.score >= 25) {
+            await r.imports.insertCandidate({ id: ids.uuid(), evidenceId, transactionId: c.id, score: s.score, reasons: s.signals, status: 'open' }, now);
+          }
+        }
+        return { kind: 'needs_review_ambiguous_account', evidenceId, paymentSourceName: paymentSource?.name ?? null };
+      }
+
+      // Create provisional unclassified transaction (never auto-income or auto-expense!)
+      const account = await r.accounts.findById(resolvedAccountId);
+      if (!account || account.archivedAt) {
+        await r.imports.insertEvidence(baseEvidence, now);
+        return { kind: 'needs_review_ambiguous_account', evidenceId, paymentSourceName: paymentSource?.name ?? null };
+      }
+
+      const txType = parsed.direction === 'credit' ? 'unclassified_incoming' : 'unclassified_outgoing';
+      const built = buildLedgerEntries({ type: txType, amount: parsed.amountPaise, account });
+      if (!built.ok) {
+        await r.imports.insertEvidence(baseEvidence, now);
+        return { kind: 'parse_failed_needs_review', evidenceId };
+      }
+
+      const txId = ids.uuid();
+      const tx: Transaction = {
+        id: txId,
+        type: txType,
+        status: parsed.status === 'unknown' ? 'completed' : parsed.status,
+        amount: parsed.amountPaise,
+        occurredAt,
+        tzOffsetMin: tz,
+        localDate,
+        description: parsed.merchant || (parsed.direction === 'credit' ? 'Incoming transfer/receipt' : 'Outgoing payment'),
+        categoryId: null,
+        notes: null,
+        reference: parsed.reference,
+        refundOfId: null,
+        parentId: null,
+        adjustmentReason: null,
+        source: input.source,
+        importBatchId: null,
+        needsReview: true,
+        deletedAt: null,
+        deletedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await r.transactions.insert(tx, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: txId })));
+      await r.imports.insertEvidence(
+        { ...baseEvidence, state: 'created_transaction', transactionId: txId, linkMethod: 'auto_exact' },
+        now,
+      );
+      await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: txId, action: 'create', reason: `auto:${input.source}`, after: tx, at: now });
+
+      // Update observed bank balance if present in evidence
+      if (parsed.balancePaise !== null && parsed.balanceType) {
+        await r.accounts.updateBankBalance(
+          account.id,
+          {
+            bankBalance: parsed.balancePaise,
+            bankBalanceType: parsed.balanceType,
+            bankBalanceSource: input.source,
+            bankBalanceAt: now,
+            availableCredit: input.structured?.availableCreditPaise ?? null,
+          },
+          now,
+        );
+      }
+
+      if (paymentSource) {
+        await r.paymentSources.upsertMapping(
+          paymentSource.id,
+          { accountId: account.id, isDefault: false, vpa: parsed.vpaHint ?? null, confidence: 85, learnedFromEvidence: true, confirmedByUserAt: null },
+          ids.uuid(),
+          now,
+        );
+      }
+
+      return { kind: 'created_unclassified', evidenceId, transactionId: txId, accountId: account.id };
+    });
+
+    if (result.kind !== 'duplicate_ignored') {
+      events.emit('transactions', 'accounts', 'paymentSources');
+    }
+    return ok(result);
+  }
+
+  /**
+   * User confirms which financial account an ambiguous evidence item belongs to,
+   * creating an unclassified transaction and optionally recording a learned payment-source mapping.
+   */
+  async function confirmEvidenceAccount(input: { evidenceId: string; accountId: string }): Promise<Result<Transaction, AppError>> {
+    const parsed = parseInput(z.object({ evidenceId: id, accountId: id }), input);
+    if (!parsed.ok) return parsed;
+    const { evidenceId, accountId } = parsed.value;
+
+    const res = await uow.run(async (r): Promise<Result<Transaction, AppError>> => {
+      const ev = await r.imports.findEvidence(evidenceId);
+      if (!ev) return err(notFound('evidence'));
+      if (ev.state !== 'new' && ev.state !== 'needs_review') return err(invariant('evidence.resolved', 'This item is already resolved.'));
+      if (!ev.amount || !ev.direction) return err(invariant('evidence.incomplete', 'This item does not have a valid amount and direction.'));
+      const account = await r.accounts.findById(accountId);
+      if (!account || account.archivedAt) return err(notFound('account'));
+
+      const now = clock.now();
+      const tz = clock.tzOffsetMin();
+      const localDate = ev.localDate ?? toLocalDate(now, tz);
+      const txType = ev.direction === 'credit' ? 'unclassified_incoming' : 'unclassified_outgoing';
+      const built = buildLedgerEntries({ type: txType, amount: ev.amount, account });
+      if (!built.ok) return built;
+
+      const txId = ids.uuid();
+      const tx: Transaction = {
+        id: txId,
+        type: txType,
+        status: ev.parsedStatus && ev.parsedStatus !== 'unknown' ? ev.parsedStatus : 'completed',
+        amount: ev.amount,
+        occurredAt: ev.occurredAt ?? noonOf(localDate, tz),
+        tzOffsetMin: tz,
+        localDate,
+        description: ev.merchant || (ev.direction === 'credit' ? 'Incoming transfer/receipt' : 'Outgoing payment'),
+        categoryId: null,
+        notes: null,
+        reference: ev.reference,
+        refundOfId: null,
+        parentId: null,
+        adjustmentReason: null,
+        source: ev.source,
+        importBatchId: ev.importBatchId,
+        needsReview: true,
+        deletedAt: null,
+        deletedReason: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await r.transactions.insert(tx, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: txId })));
+      await r.imports.updateEvidenceAccount(ev.id, account.id, now);
+      await r.imports.setEvidenceState(ev.id, { state: 'created_transaction', transactionId: txId, linkMethod: 'user_confirmed' }, now);
+      await r.imports.decideCandidates(ev.id, null, now);
+
+      if (ev.paymentSourceId) {
+        await r.paymentSources.upsertMapping(
+          ev.paymentSourceId,
+          { accountId: account.id, isDefault: false, vpa: null, confidence: 100, learnedFromEvidence: true, confirmedByUserAt: now },
+          ids.uuid(),
+          now,
+        );
+      }
+
+      await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: txId, action: 'create', reason: 'user_confirmed_account', after: tx, at: now });
+      return ok(tx);
+    });
+
+    if (res.ok) events.emit('transactions', 'accounts', 'paymentSources');
+    return res;
+  }
+
+  /**
+   * Classifies an `unclassified_incoming` or `unclassified_outgoing` transaction in place (§7, §8, §9, §10).
+   * Never creates a duplicate ledger posting: replaces the existing transaction's type and entries atomically.
+   */
+  const classifySchema = z.object({
+    transactionId: id,
+    targetType: z.enum(['expense', 'income', 'refund', 'transfer', 'cash_withdrawal', 'cash_deposit']),
+    categoryId: optionalId,
+    counterpartyAccountId: optionalId,
+    refundOfId: optionalId,
+    description: z.string().trim().min(1).max(120).optional(),
+  });
+
+  async function classifyTransaction(input: unknown): Promise<Result<Transaction, AppError>> {
+    const parsed = parseInput(classifySchema, input);
+    if (!parsed.ok) return parsed;
+    const v = parsed.value;
+
+    const res = await uow.run(async (r): Promise<Result<Transaction, AppError>> => {
+      const existing = await r.transactions.findById(v.transactionId);
+      if (!existing || existing.deletedAt) return err(notFound('transaction'));
+      if (!isUnclassified(existing.type)) {
+        return err(invariant('classify.already', 'Only unclassified transactions can be classified with this action.'));
+      }
+      const primaryEntry = existing.entries[0];
+      if (!primaryEntry) return err(invariant('ledger.missing', 'Transaction has no ledger entry.'));
+      const primaryAccount = await r.accounts.findById(primaryEntry.accountId);
+      if (!primaryAccount) return err(notFound('account'));
+
+      const isIncoming = existing.type === 'unclassified_incoming';
+      if (isIncoming && (v.targetType === 'expense' || v.targetType === 'cash_withdrawal')) {
+        return err(invariant('classify.direction', 'An incoming amount cannot be classified as an expense or cash withdrawal.'));
+      }
+      if (!isIncoming && (v.targetType === 'income' || v.targetType === 'refund' || v.targetType === 'cash_deposit')) {
+        return err(invariant('classify.direction', 'An outgoing amount cannot be classified as income, refund, or cash deposit.'));
+      }
+
+      let built;
+      let categoryId: string | null = null;
+      let refundOfId: string | null = null;
+
+      if (v.targetType === 'expense' || v.targetType === 'income') {
+        if (!v.categoryId) return err(invariant('category.required', 'Choose a category.'));
+        const cat = await r.categories.findById(v.categoryId);
+        if (!cat || cat.kind !== v.targetType || cat.archivedAt) return err(invariant('category.kind', `Choose an active ${v.targetType} category.`));
+        categoryId = cat.id;
+        built = buildLedgerEntries({ type: v.targetType, amount: existing.amount, account: primaryAccount });
+      } else if (v.targetType === 'refund') {
+        if (v.refundOfId) {
+          const orig = await r.transactions.findById(v.refundOfId);
+          if (!orig || orig.deletedAt || orig.type !== 'expense') return err(notFound('original purchase'));
+          const already = await r.transactions.refundedTotal(orig.id);
+          if (subtractPaise(orig.amount, already) < existing.amount) {
+            return err(invariant('refund.exceeds', 'Refund exceeds the remaining refundable amount.'));
+          }
+          refundOfId = orig.id;
+        } else if (v.categoryId) {
+          const cat = await r.categories.findById(v.categoryId);
+          if (!cat || cat.kind !== 'expense' || cat.archivedAt) return err(invariant('category.kind', 'Choose an expense category for the refund.'));
+          categoryId = cat.id;
+        } else {
+          return err(invariant('refund.target', 'Link the original purchase or choose an expense category.'));
+        }
+        built = buildLedgerEntries({ type: 'refund', amount: existing.amount, account: primaryAccount });
+      } else {
+        if (!v.counterpartyAccountId) return err(invariant('transfer.account', 'Choose the other account for this movement.'));
+        const other = await r.accounts.findById(v.counterpartyAccountId);
+        if (!other) return err(notFound('counterparty account'));
+        const from = isIncoming ? other : primaryAccount;
+        const to = isIncoming ? primaryAccount : other;
+        built = buildLedgerEntries({ type: v.targetType, amount: existing.amount, from, to });
+      }
+
+      if (!built.ok) return built;
+      const now = clock.now();
+      const updated: Transaction = {
+        ...existing,
+        type: v.targetType,
+        categoryId,
+        refundOfId,
+        description: v.description ?? existing.description,
+        needsReview: false,
+        updatedAt: now,
+      };
+      await r.transactions.replace(updated, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: updated.id })));
+      await r.audit.record({
+        id: ids.uuid(),
+        entityType: 'transaction',
+        entityId: updated.id,
+        action: 'update',
+        reason: 'classify',
+        before: { type: existing.type, categoryId: existing.categoryId },
+        after: { type: updated.type, categoryId: updated.categoryId, counterpartyAccountId: v.counterpartyAccountId ?? null },
+        at: now,
+      });
+      return ok(updated);
+    });
+
+    if (res.ok) events.emit('transactions', 'accounts');
+    return res;
+  }
+
+  /**
+   * Lists unclassified transactions awaiting user classification.
+   */
+  async function listUnclassified(limit = 100) {
+    return repos.transactions.search({ types: ['unclassified_incoming', 'unclassified_outgoing'] }, null, limit);
+  }
+
+  return { ingestObservation, confirmEvidenceAccount, classifyTransaction, listUnclassified };
+}

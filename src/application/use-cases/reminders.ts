@@ -1,0 +1,134 @@
+import { paisaAndroid } from '../../../modules/paisa-android';
+import { toLocalDate, type EpochMs, type LocalDate } from '../../domain/dates/localDate';
+import type { VaultContext } from './context';
+
+export type ReminderSettings = {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  snoozedUntilDate: LocalDate | null;
+};
+
+const DEFAULT_SETTINGS: ReminderSettings = {
+  enabled: true,
+  hour: 21,
+  minute: 0,
+  snoozedUntilDate: null,
+};
+
+export function reminderUseCases(ctx: VaultContext) {
+  const { repos, clock, events } = ctx;
+  const today = () => toLocalDate(clock.now(), clock.tzOffsetMin());
+
+  async function getSettings(): Promise<ReminderSettings> {
+    const saved = await repos.settings.get<Partial<ReminderSettings>>('reconcile_reminder');
+    return {
+      enabled: saved?.enabled ?? DEFAULT_SETTINGS.enabled,
+      hour: saved?.hour ?? DEFAULT_SETTINGS.hour,
+      minute: saved?.minute ?? DEFAULT_SETTINGS.minute,
+      snoozedUntilDate: saved?.snoozedUntilDate ?? null,
+    };
+  }
+
+  async function accountsNeedingReconciliation(asOfDate?: LocalDate): Promise<{ id: string; name: string }[]> {
+    const targetDate = asOfDate ?? today();
+    const [accounts, latestRecons] = await Promise.all([
+      repos.accounts.list(),
+      repos.review.latestReconciliations(),
+    ]);
+    const reconciledToday = new Set(
+      latestRecons
+        .filter((r) => r.statementDate === targetDate && r.status !== 'difference_open')
+        .map((r) => r.accountId),
+    );
+    return accounts.filter((a) => !reconciledToday.has(a.id)).map((a) => ({ id: a.id, name: a.name }));
+  }
+
+  async function syncSchedule(opts?: { isMultiUserDevice?: boolean }): Promise<void> {
+    const cfg = await getSettings();
+    const t = today();
+    const snoozed = cfg.snoozedUntilDate !== null && cfg.snoozedUntilDate >= t;
+    if (!cfg.enabled || snoozed) {
+      await paisaAndroid.cancelDailyReminder();
+      return;
+    }
+
+    const pending = await accountsNeedingReconciliation(t);
+    if (pending.length === 0) {
+      await paisaAndroid.cancelDailyReminder();
+      return;
+    }
+
+    // Multi-user privacy: never expose account names in OS notifications when multiple local profiles exist
+    const body = opts?.isMultiUserDevice
+      ? 'Open Paisa to reconcile your accounts for today.'
+      : pending.length === 1
+        ? `Check ${pending[0]!.name} against today's balance.`
+        : `${pending.length} accounts (${pending.slice(0, 2).map((a) => a.name).join(', ')}) need a quick balance check.`;
+
+    await paisaAndroid.scheduleDailyReminder(cfg.hour, cfg.minute, true, 'Daily reconciliation', body);
+  }
+
+  async function updateSettings(patch: Partial<ReminderSettings>, opts?: { isMultiUserDevice?: boolean }): Promise<ReminderSettings> {
+    const current = await getSettings();
+    const next: ReminderSettings = {
+      enabled: patch.enabled ?? current.enabled,
+      hour: Math.max(0, Math.min(23, patch.hour ?? current.hour)),
+      minute: Math.max(0, Math.min(59, patch.minute ?? current.minute)),
+      snoozedUntilDate: patch.snoozedUntilDate !== undefined ? patch.snoozedUntilDate : current.snoozedUntilDate,
+    };
+    await repos.settings.set('reconcile_reminder', next, clock.now());
+    await syncSchedule(opts);
+    events.emit('settings');
+    return next;
+  }
+
+  async function snoozeToday(opts?: { isMultiUserDevice?: boolean }): Promise<ReminderSettings> {
+    return updateSettings({ snoozedUntilDate: today() }, opts);
+  }
+
+  async function inAppReminder(): Promise<{ show: boolean; accountNames: string[]; notificationsDisabled: boolean }> {
+    const cfg = await getSettings();
+    const t = today();
+    const snoozed = cfg.snoozedUntilDate !== null && cfg.snoozedUntilDate >= t;
+    if (!cfg.enabled || snoozed) return { show: false, accountNames: [], notificationsDisabled: false };
+    const pending = await accountsNeedingReconciliation(t);
+    if (pending.length === 0) return { show: false, accountNames: [], notificationsDisabled: false };
+    const osEnabled = await paisaAndroid.areNotificationsEnabled();
+    const nowMin = new Date(clock.now() + clock.tzOffsetMin() * 60_000).getUTCHours() * 60 + new Date(clock.now() + clock.tzOffsetMin() * 60_000).getUTCMinutes();
+    const targetMin = cfg.hour * 60 + cfg.minute;
+    const pastReminderTime = nowMin >= targetMin;
+    return {
+      show: !osEnabled || pastReminderTime,
+      accountNames: pending.map((a) => a.name),
+      notificationsDisabled: !osEnabled,
+    };
+  }
+
+  /** Drains native notification spool into ingestion pipeline idempotently. */
+  async function drainNativeNotifications(
+    ingest: (item: { source: 'notification'; externalEventId: string; packageName: string; title: string | null; rawText: string; occurredAt: EpochMs; parserVersion: string }) => Promise<{ ok: boolean }>,
+  ): Promise<number> {
+    const enabled = await paisaAndroid.isNotificationAccessEnabled();
+    if (!enabled) return 0;
+    const items = await paisaAndroid.drainNotificationSpool();
+    if (!items.length) return 0;
+    const acked: string[] = [];
+    for (const item of items) {
+      const res = await ingest({
+        source: 'notification',
+        externalEventId: item.eventId,
+        packageName: item.packageName,
+        title: item.title,
+        rawText: item.body,
+        occurredAt: item.postedAt,
+        parserVersion: item.parserVersion,
+      });
+      if (res.ok) acked.push(item.eventId);
+    }
+    await paisaAndroid.acknowledgeNotificationSpool(acked);
+    return acked.length;
+  }
+
+  return { getSettings, updateSettings, snoozeToday, accountsNeedingReconciliation, syncSchedule, inAppReminder, drainNativeNotifications };
+}

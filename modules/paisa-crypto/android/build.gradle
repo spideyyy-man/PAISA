@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.paisa'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.paisacrypto"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // Argon2id (pure JVM; no .so loading). Pin the version verified at milestone M4.
+  implementation 'org.bouncycastle:bcprov-jdk18on:1.80'
+  testImplementation 'junit:junit:4.13.2'
+}
