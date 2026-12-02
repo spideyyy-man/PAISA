@@ -25,7 +25,11 @@ Paisa's core four-layer architecture, SQLCipher multi-user vaults, ledger rules,
   1. Notification and SMS messages where `Avl Bal` / `Balance` appears before the transaction amount or where `INR`-prefixed reference/UTR strings appear always extract the actual transaction amount (or return `null` rather than a balance/UTR).
   2. Receipt/OCR parser prioritizes explicit payment verbs (`Paid`, `Received`, `Debited`, `Credited`) over balance/promo lines and flags multi-amount ambiguity or `pending`/`failed`/`reversed` statuses in confidence/metadata.
   3. `ShareReceiptScreen` renders an editable `DateField` prefilled from `parsed.localDate` (defaulting to today when absent), displays clear status/low-confidence warnings, and forwards the chosen date into `services.ingestion.ingestObservation`.
-**Plans**: TBD
+**Plans**: 2 plans
+
+Plans:
+- [ ] 01-01: Harden receipt/OCR parser, add localDate ingestion support, and wire ShareReceiptScreen DateField & status/ambiguity banners
+- [ ] 01-02: Harden notification and bank SMS observation parsers against balance, UTR, and promotional cashback collisions
 
 ### Phase 2: Encrypted Notification Spool & Multi-User Privacy
 **Goal**: Queued Android payment notifications are encrypted at rest with Android Keystore AES-256-GCM and isolated to a single designated local user, while OS reconciliation reminders never leak private account names on multi-user devices.
