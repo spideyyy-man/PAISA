@@ -25,9 +25,9 @@ Run lint and typecheck before declaring any task done.
 
 ## Navigation & Routing
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+- Paisa uses **React Navigation v7** (`@react-navigation/native`, `@react-navigation/native-stack`, `@react-navigation/bottom-tabs`) — **not** Expo Router (`expo-router` is intentionally not installed).
+- Route definitions and typed screen props live in `src/app/navigation/routes.ts`, and `AuthStack`, `OnboardingStack`, and authenticated `AppStack` / `MainTabs` are wired in `src/app/navigation/RootNavigator.tsx` (`docs/NAVIGATION_SPEC.md`).
+- Keep UI screen modules inside `src/features/<feature>/`, shared primitives in `src/design-system/`, application use cases in `src/application/`, SQL repositories in `src/data/`, and pure business/parsing logic in `src/domain/`, honoring the import boundaries enforced by `eslint.config.js`.
 
 ## Building with EAS
 

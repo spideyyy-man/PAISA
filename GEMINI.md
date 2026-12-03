@@ -46,7 +46,7 @@ Paisa is a 100% offline, local-first Android personal finance tracker and financ
 - `@testing-library/react-native` `^14.1.0` — Component and screen rendering tests (`test/renderUi.tsx`)
 - `better-sqlite3` `^12.11.1` — Real SQLite execution in Node tests (`test/sqliteNode.ts`, `test/vaultHarness.ts`)
 - `fast-check` `^4.11.0` — Property-based invariant testing (`src/domain/`, `src/application/__tests__/`)
-- JUnit `4.13.2` — Native Kotlin crypto unit tests incl. RFC 9106 Argon2id vectors (`modules/paisa-crypto/android/src/test/java/expo/modules/paisacrypto/PaisaCryptoTest.kt`)
+- JUnit `4.13.2` — Native Kotlin unit tests covering RFC 9106 Argon2id vectors & AES-GCM (`modules/paisa-crypto/android/src/test/java/expo/modules/paisacrypto/PaisaCryptoTest.kt`) and encrypted notification spool / OTP filtering / multi-user owner isolation (`modules/paisa-android/android/src/test/java/expo/modules/paisaandroid/NotificationSpoolTest.kt`)
 - TypeScript `~6.0.3` (`npm run typecheck` -> `tsc --noEmit`)
 - ESLint `^9.39.5` + `eslint-config-expo` `^58.0.4` (`npm run lint` -> `expo lint`) with architectural layer-boundary enforcement (`eslint.config.js`)
 - Prettier `^3.10.1` (`npm run format`)

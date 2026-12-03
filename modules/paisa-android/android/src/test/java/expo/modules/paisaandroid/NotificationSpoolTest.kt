@@ -1,0 +1,210 @@
+package expo.modules.paisaandroid
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import javax.crypto.spec.SecretKeySpec
+
+class NotificationSpoolTest {
+  @get:Rule
+  val tmp = TemporaryFolder()
+
+  private fun testKey(seed: Int = 7) =
+    SecretKeySpec(ByteArray(32) { ((it + seed) and 0xFF).toByte() }, "AES")
+
+  @Test
+  fun shouldCaptureEnforcesPackageAllowListOtpBlockingAndFinancialSignals() {
+    assertTrue(
+      NotificationSpool.shouldCapture(
+        "com.google.android.apps.nbu.paisa.user",
+        "Paid ₹450.00 to Zomato",
+        "UPI Ref: 612345678901"
+      )
+    )
+    assertTrue(
+      NotificationSpool.shouldCapture(
+        "com.sbi.lotusintouch",
+        "SBI Alert",
+        "Rs. 1,200.00 debited from A/c XX1234"
+      )
+    )
+
+    // Unknown package blocked even with financial text
+    assertFalse(
+      NotificationSpool.shouldCapture(
+        "com.random.messenger",
+        "Paid ₹500",
+        "Debited from account"
+      )
+    )
+
+    // OTP / MPIN / CVV / verification code blocked even on allowed bank/UPI packages with ₹ amount
+    assertFalse(
+      NotificationSpool.shouldCapture(
+        "com.snapwork.hdfc",
+        "HDFC Bank OTP",
+        "Your OTP for Rs. 2,500.00 transaction is 839201. Do not share with anyone."
+      )
+    )
+    assertFalse(
+      NotificationSpool.shouldCapture(
+        "com.phonepe.app",
+        "Security",
+        "Never share your UPI PIN or MPIN for ₹1000 collect requests."
+      )
+    )
+
+    // Private WhatsApp chats without payment/currency signals blocked
+    assertFalse(
+      NotificationSpool.shouldCapture(
+        "com.whatsapp",
+        "Rohan",
+        "Hey are we still meeting at 7pm near the station?"
+      )
+    )
+  }
+
+  @Test
+  fun encryptsSpoolAtRestWithZeroPlaintextAndPurgesLegacyJsonl() {
+    val dir = tmp.newFolder("spool-sec01")
+    val legacy = File(dir, NotificationSpoolStore.LEGACY_PLAINTEXT_FILE)
+    legacy.writeText("{\"eventId\":\"legacy\",\"body\":\"Paid ₹999\"}\n", Charsets.UTF_8)
+    assertTrue(legacy.exists())
+
+    val key = testKey()
+    val store = NotificationSpoolStore(dir) { key }
+    store.setOwnerUserId("user-asha")
+    assertFalse("Legacy plaintext spool must be deleted", legacy.exists())
+
+    val appended = store.append(
+      packageName = "com.google.android.apps.nbu.paisa.user",
+      title = "Paid ₹750.50 to Blue Tokai",
+      body = "Paid via SBI A/c XX1234. UTR: 612398765432",
+      postedAt = 1795152000000L
+    )
+    assertTrue(appended)
+
+    // Duplicate append is ignored idempotently
+    assertFalse(
+      store.append(
+        packageName = "com.google.android.apps.nbu.paisa.user",
+        title = "Paid ₹750.50 to Blue Tokai",
+        body = "Paid via SBI A/c XX1234. UTR: 612398765432",
+        postedAt = 1795152000000L
+      )
+    )
+
+    val encFile = File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE)
+    assertTrue(encFile.exists())
+    val rawOnDisk = encFile.readText(Charsets.UTF_8)
+    assertTrue(rawOnDisk.startsWith("v1:"))
+    assertFalse(rawOnDisk.contains("Blue Tokai"))
+    assertFalse(rawOnDisk.contains("750.50"))
+    assertFalse(rawOnDisk.contains("612398765432"))
+
+    val items = store.readAll("user-asha")
+    assertEquals(1, items.size)
+    assertEquals("Paid ₹750.50 to Blue Tokai", items[0]["title"])
+    assertEquals("Paid via SBI A/c XX1234. UTR: 612398765432", items[0]["body"])
+    assertEquals("kotlin-nl-2", items[0]["parserVersion"])
+
+    val eventId = items[0]["eventId"] as String
+    store.acknowledge("user-asha", listOf(eventId))
+    assertFalse(encFile.exists())
+    assertTrue(store.readAll("user-asha").isEmpty())
+  }
+
+  @Test
+  fun skipsTamperedOrWrongKeyCiphertextWithoutCrashing() {
+    val dir = tmp.newFolder("spool-tamper")
+    val key = testKey(11)
+    val store = NotificationSpoolStore(dir) { key }
+    store.setOwnerUserId("user-asha")
+
+    assertTrue(
+      store.append(
+        packageName = "com.phonepe.app",
+        title = "Money Sent",
+        body = "Paid Rs. 250 to Cafe. UTR: 600011112222",
+        postedAt = 1795152001000L
+      )
+    )
+    assertTrue(
+      store.append(
+        packageName = "com.phonepe.app",
+        title = "Money Received",
+        body = "Received Rs. 900 from Priya. UTR: 600033334444",
+        postedAt = 1795152002000L
+      )
+    )
+
+    val encFile = File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE)
+    val lines = encFile.readLines(Charsets.UTF_8).toMutableList()
+    assertEquals(2, lines.size)
+
+    // Corrupt first ciphertext line + inject a garbage line; second valid line must still unseal cleanly
+    val first = lines[0]
+    val flippedChar = if (first.last() == 'a') 'b' else 'a'
+    lines[0] = first.dropLast(1) + flippedChar
+    lines.add("not-valid-ciphertext")
+    encFile.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+
+    val recovered = store.readAll("user-asha")
+    assertEquals(1, recovered.size)
+    assertEquals("Received Rs. 900 from Priya. UTR: 600033334444", recovered[0]["body"])
+
+    // Wrong AES key fails closed with empty list
+    val wrongKeyStore = NotificationSpoolStore(dir) { testKey(99) }
+    assertTrue(wrongKeyStore.readAll("user-asha").isEmpty())
+  }
+
+  @Test
+  fun enforcesStrictOwnerUserIdIsolationAndWipesQueueOnOwnerChange() {
+    val dir = tmp.newFolder("spool-sec02")
+    val key = testKey(21)
+    val store = NotificationSpoolStore(dir) { key }
+
+    // Unowned device drops incoming notifications immediately
+    assertNull(store.getOwnerUserId())
+    assertFalse(
+      store.append(
+        packageName = "com.google.android.apps.nbu.paisa.user",
+        title = "Paid ₹100",
+        body = "Paid ₹100 to Store",
+        postedAt = 1795152010000L
+      )
+    )
+
+    // Bind owner to User A and spool a notification
+    store.setOwnerUserId("user-a")
+    assertEquals("user-a", store.getOwnerUserId())
+    assertTrue(
+      store.append(
+        packageName = "com.google.android.apps.nbu.paisa.user",
+        title = "Paid ₹420",
+        body = "Paid ₹420 to Bakery. UTR: 655566667777",
+        postedAt = 1795152015000L
+      )
+    )
+
+    val ownerItems = store.readAll("user-a")
+    assertEquals(1, ownerItems.size)
+    val eventId = ownerItems[0]["eventId"] as String
+
+    // User B cannot read or acknowledge User A's queue
+    assertTrue(store.readAll("user-b").isEmpty())
+    store.acknowledge("user-b", listOf(eventId))
+    assertEquals(1, store.readAll("user-a").size)
+
+    // Changing owner to User B (or clearing owner) wipes User A's encrypted spool file
+    store.setOwnerUserId("user-b")
+    assertEquals("user-b", store.getOwnerUserId())
+    assertTrue(store.readAll("user-b").isEmpty())
+    assertFalse(File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE).exists())
+  }
+}
