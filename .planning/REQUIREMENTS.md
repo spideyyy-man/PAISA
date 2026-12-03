@@ -9,20 +9,20 @@ Active requirements for the **v1.1 Security Hardening & Release Readiness** mile
 
 ### Parser Accuracy & Share Receipt UX
 
-- [ ] **PARS-01**: Notification and SMS parsers (`src/domain/connectivity/observationParsers.ts`) extract the true transaction amount even when `Avl Bal` / `Balance` precedes the transaction amount, when promotional cashback text is present, or when alphanumeric `INR`-prefixed reference/UTR tokens appear
-- [ ] **PARS-02**: Receipt/OCR parser (`src/domain/connectivity/receiptParser.ts`) avoids matching reference IDs or balances as the primary transaction amount and surfaces explicit uncertainty/conflict flags when multiple candidate amounts or non-completed statuses (`pending`, `failed`, `reversed`) are detected
-- [ ] **PARS-03**: `ShareReceiptScreen` (`src/features/collection/ShareReceiptScreen.tsx`) displays and allows editing the extracted `LocalDate` (`DateField`), warns clearly on low-confidence or non-completed statuses, and passes the confirmed date (`localDate` / `occurredAt`) into `services.ingestion.ingestObservation`
+- [x] **PARS-01**: Notification and SMS parsers (`src/domain/connectivity/observationParsers.ts`) extract the true transaction amount even when `Avl Bal` / `Balance` precedes the transaction amount, when promotional cashback text is present, or when alphanumeric `INR`-prefixed reference/UTR tokens appear
+- [x] **PARS-02**: Receipt/OCR parser (`src/domain/connectivity/receiptParser.ts`) avoids matching reference IDs or balances as the primary transaction amount and surfaces explicit uncertainty/conflict flags when multiple candidate amounts or non-completed statuses (`pending`, `failed`, `reversed`) are detected
+- [x] **PARS-03**: `ShareReceiptScreen` (`src/features/collection/ShareReceiptScreen.tsx`) displays and allows editing the extracted `LocalDate` (`DateField`), warns clearly on low-confidence or non-completed statuses, and passes the confirmed date (`localDate` / `occurredAt`) into `services.ingestion.ingestObservation`
 
 ### Notification Spool Encryption & Multi-User Isolation
 
-- [ ] **SEC-01**: `NotificationSpool.kt` (`modules/paisa-android`) encrypts queued notification records at rest using an Android Keystore `AES/GCM/NoPadding` 256-bit key instead of plaintext UTF-8 JSONL, failing closed or safely discarding unreadable legacy/tampered lines without crashing
-- [ ] **SEC-02**: Notification spool capture and drain enforce explicit single-user ownership (`userId`) on the device so signing in as a second local user never drains, displays, or acknowledges notifications belonging to another local user
-- [ ] **SEC-03**: Daily reconciliation OS notifications (`src/application/use-cases/reminders.ts`, `src/features/home/HomeScreen.tsx`, and reminder settings) automatically detect when `>1` local user exists on the device and omit private account names from OS notification text
+- [x] **SEC-01**: `NotificationSpool.kt` (`modules/paisa-android`) encrypts queued notification records at rest using an Android Keystore `AES/GCM/NoPadding` 256-bit key instead of plaintext UTF-8 JSONL, failing closed or safely discarding unreadable legacy/tampered lines without crashing
+- [x] **SEC-02**: Notification spool capture and drain enforce explicit single-user ownership (`userId`) on the device so signing in as a second local user never drains, displays, or acknowledges notifications belonging to another local user
+- [x] **SEC-03**: Daily reconciliation OS notifications (`src/application/use-cases/reminders.ts`, `src/features/home/HomeScreen.tsx`, and reminder settings) automatically detect when `>1` local user exists on the device and omit private account names from OS notification text
 
 ### Native Test Coverage & Release Verification
 
-- [ ] **QUAL-01**: `modules/paisa-android` includes Kotlin JUnit unit tests covering `NotificationSpool` allow-list/OTP filtering, AES-GCM encryption/decryption round-trips, tamper handling, and owner `userId` isolation, alongside Jest integration tests for parser hardening and multi-user reminder redaction
-- [ ] **QUAL-02**: Project documentation (`AGENTS.md`, `GEMINI.md`, `docs/SECURITY_AUDIT.md`) accurately reflects `@react-navigation/*` routing and the hardened spool/privacy architecture, and all automated verification gates (`npm test`, `npm run typecheck`, `npm run lint`, `npx expo-doctor`) pass with zero errors
+- [x] **QUAL-01**: `modules/paisa-android` includes Kotlin JUnit unit tests covering `NotificationSpool` allow-list/OTP filtering, AES-GCM encryption/decryption round-trips, tamper handling, and owner `userId` isolation, alongside Jest integration tests for parser hardening and multi-user reminder redaction
+- [x] **QUAL-02**: Project documentation (`AGENTS.md`, `GEMINI.md`, `docs/SECURITY_AUDIT.md`) accurately reflects `@react-navigation/*` routing and the hardened spool/privacy architecture, and all automated verification gates (`npm test`, `npm run typecheck`, `npm run lint`, `npx expo-doctor`) pass with zero errors
 
 ## v2 Requirements
 
@@ -50,14 +50,14 @@ Explicitly excluded to preserve Paisa's offline security model and scope boundar
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| PARS-01 | Phase 1 | Pending |
-| PARS-02 | Phase 1 | Pending |
-| PARS-03 | Phase 1 | Pending |
-| SEC-01 | Phase 2 | Pending |
-| SEC-02 | Phase 2 | Pending |
-| SEC-03 | Phase 2 | Pending |
-| QUAL-01 | Phase 3 | Pending |
-| QUAL-02 | Phase 3 | Pending |
+| PARS-01 | Phase 1 | Complete |
+| PARS-02 | Phase 1 | Complete |
+| PARS-03 | Phase 1 | Complete |
+| SEC-01 | Phase 2 | Complete |
+| SEC-02 | Phase 2 | Complete |
+| SEC-03 | Phase 2 | Complete |
+| QUAL-01 | Phase 3 | Complete |
+| QUAL-02 | Phase 3 | Complete |
 
 **Coverage:**
 - v1 requirements: 8 total

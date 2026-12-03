@@ -19,18 +19,14 @@ Financial correctness and cryptographic per-user data isolation at rest — bala
 - ✓ CSV bank statement import with per-account column mapping, duplicate/candidate preview, idempotent re-import, and statement balance reconciliation — existing (`src/application/use-cases/imports.ts`, `src/application/use-cases/reconciliation.ts`)
 - ✓ Review Centre queues for unclassified transactions, unmatched evidence, duplicate candidates, and open reconciliation differences — existing (`src/features/review/`)
 - ✓ Analytics overview, income vs expenses, net cash flow, category breakdown, line trends, custom date ranges, and list toggle — existing (`src/features/analytics/`)
-- ✓ Encrypted `.paisabackup` SAF export, header inspection, dry-run `verifyBackup`, restore-replace, restore-as-new-user, `FLAG_SECURE` screenshot blocking, and per-user data deletion — existing (`src/security/backupFormat.ts`, `src/app/sessionController.ts`)
+- ✓Encrypted `.paisabackup` SAF export, header inspection, dry-run `verifyBackup`, restore-replace, restore-as-new-user, `FLAG_SECURE` screenshot blocking, and per-user data deletion — existing (`src/security/backupFormat.ts`, `src/app/sessionController.ts`)
+- ✓ Hardened notification, SMS, and OCR/receipt parsers against balance/UTR/promo collisions plus editable `DateField` and preserved non-completed status banners on `ShareReceiptScreen` — v1.1 Phase 1 (`PARS-01`, `PARS-02`, `PARS-03`)
+- ✓ Android Keystore AES-256-GCM encrypted notification spool (`paisa_notification_spool.enc` with `ownerUserId` AAD), single-owner profile isolation, and automatic multi-user OS reminder redaction — v1.1 Phase 2 (`SEC-01`, `SEC-02`, `SEC-03`)
+- ✓ Pure-JVM Kotlin JUnit test coverage for `modules/paisa-android` (`NotificationSpoolTest.kt`), synchronized `@react-navigation/*` & security audit documentation, and full Jest + Gradle + TypeScript + ESLint verification — v1.1 Phase 3 (`QUAL-01`, `QUAL-02`)
 
 ### Active
 
-- [ ] **PARS-01**: Harden notification and SMS observation parsers (`observationParsers.ts`) against balance-before-amount, promotional text, and `INR`-prefixed reference/UTR amount collisions
-- [ ] **PARS-02**: Harden receipt/OCR text parser (`receiptParser.ts`) to prioritize explicit transaction amounts over balances/references and surface conflict/uncertainty signals
-- [ ] **PARS-03**: Expose editable receipt date (`DateField`) and low-confidence/non-completed status warnings in `ShareReceiptScreen.tsx`, forwarding user-confirmed date into ingestion
-- [ ] **SEC-01**: Encrypt `NotificationSpool.kt` (`paisa_notification_spool.jsonl`) at rest using an Android Keystore AES-256-GCM key instead of plaintext UTF-8 JSONL
-- [ ] **SEC-02**: Enforce explicit local-user ownership (`userId`) on the Android notification spool so non-owner profiles on a multi-user phone cannot drain or acknowledge queued notifications
-- [ ] **SEC-03**: Automatically redact private account names in OS daily reconciliation notifications whenever multiple local users exist on the device (`isMultiUserDevice`)
-- [ ] **QUAL-01**: Add native Kotlin JUnit tests for `modules/paisa-android` (`NotificationSpool` filtering, encryption round-trip, and owner isolation) and full Jest regression tests for all parser and multi-user privacy edge cases
-- [ ] **QUAL-02**: Align repository developer docs (`AGENTS.md` / `GEMINI.md`) with the actual `@react-navigation/*` architecture and pass full project quality gates (`test`, `typecheck`, `lint`, `expo-doctor`)
+(All v1.1 milestone requirements completed and validated — ready for `/gsd-new-milestone` when next scope is defined)
 
 ### Out of Scope
 
@@ -62,7 +58,7 @@ Financial correctness and cryptographic per-user data isolation at rest — bala
 | Integer `Paise` + calculated `buildLedger` balances | Eliminates IEEE-754 rounding drift and stale cached balances | ✓ Good |
 | Offline recovery code + confirmed `ERASE` reset (`D-031`) | Preserves 100% offline zero-escrow guarantee without paid SMS/OTP backends | ✓ Good |
 | Private APK distribution (`D-030`) | Avoids Play Store SMS/NotificationListener policy friction for personal/2–3 user deployment | ✓ Good |
-| Encrypt `NotificationSpool` with Android Keystore AES-256-GCM + single-owner `userId` binding | Closes plaintext spool and cross-user notification drain vulnerabilities while `VaultHandle` is locked | — Pending |
+| Encrypt `NotificationSpool` with Android Keystore AES-256-GCM + single-owner `userId` binding | Closes plaintext spool and cross-user notification drain vulnerabilities while `VaultHandle` is locked | ✓ Good |
 
 ## Evolution
 
