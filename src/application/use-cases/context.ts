@@ -9,4 +9,8 @@ export type VaultContext = {
   clock: Clock;
   ids: Ids;
   events: EventBus;
+  /** Active unlocked vault owner ID, used to isolate OS notification spool ownership per local user. */
+  userId?: string;
+  /** Device-level multi-user predicate (`auth.listUsers().length > 1`) for OS notification privacy redaction. */
+  isMultiUserDevice?: () => Promise<boolean> | boolean;
 };

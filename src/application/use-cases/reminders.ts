@@ -20,6 +20,12 @@ export function reminderUseCases(ctx: VaultContext) {
   const { repos, clock, events } = ctx;
   const today = () => toLocalDate(clock.now(), clock.tzOffsetMin());
 
+  async function resolveMultiUser(opts?: { isMultiUserDevice?: boolean }): Promise<boolean> {
+    if (opts?.isMultiUserDevice !== undefined) return opts.isMultiUserDevice;
+    if (ctx.isMultiUserDevice) return Boolean(await ctx.isMultiUserDevice());
+    return false;
+  }
+
   async function getSettings(): Promise<ReminderSettings> {
     const saved = await repos.settings.get<Partial<ReminderSettings>>('reconcile_reminder');
     return {
@@ -59,8 +65,10 @@ export function reminderUseCases(ctx: VaultContext) {
       return;
     }
 
+    const isMultiUser = await resolveMultiUser(opts);
+
     // Multi-user privacy: never expose account names in OS notifications when multiple local profiles exist
-    const body = opts?.isMultiUserDevice
+    const body = isMultiUser
       ? 'Open Paisa to reconcile your accounts for today.'
       : pending.length === 1
         ? `Check ${pending[0]!.name} against today's balance.`
@@ -105,13 +113,28 @@ export function reminderUseCases(ctx: VaultContext) {
     };
   }
 
-  /** Drains native notification spool into ingestion pipeline idempotently. */
+  /**
+   * Drains native notification spool into ingestion pipeline idempotently,
+   * strictly gated on both per-vault collection enablement and device-level owner userId match.
+   */
   async function drainNativeNotifications(
     ingest: (item: { source: 'notification'; externalEventId: string; packageName: string; title: string | null; rawText: string; occurredAt: EpochMs; parserVersion: string }) => Promise<{ ok: boolean }>,
+    opts?: { userId?: string },
   ): Promise<number> {
+    const activeUserId = (opts?.userId ?? ctx.userId ?? '').trim();
+    if (!activeUserId) return 0;
+
+    const health = await repos.collection.list();
+    const notifHealth = health.find((h) => h.source === 'notification');
+    if (!notifHealth?.enabled) return 0;
+
     const enabled = await paisaAndroid.isNotificationAccessEnabled();
     if (!enabled) return 0;
-    const items = await paisaAndroid.drainNotificationSpool();
+
+    const ownerUserId = await paisaAndroid.getNotificationOwnerUserId();
+    if (!ownerUserId || ownerUserId !== activeUserId) return 0;
+
+    const items = await paisaAndroid.drainNotificationSpool(activeUserId);
     if (!items.length) return 0;
     const acked: string[] = [];
     for (const item of items) {
@@ -126,7 +149,7 @@ export function reminderUseCases(ctx: VaultContext) {
       });
       if (res.ok) acked.push(item.eventId);
     }
-    await paisaAndroid.acknowledgeNotificationSpool(acked);
+    await paisaAndroid.acknowledgeNotificationSpool(activeUserId, acked);
     return acked.length;
   }
 

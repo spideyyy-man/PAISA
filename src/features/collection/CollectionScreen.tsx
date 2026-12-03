@@ -1,6 +1,6 @@
 import { useNavigation, type ParamListBase } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { AppState, Text, View } from 'react-native';
 import { paisaAndroid } from '../../../modules/paisa-android';
 import type { CollectionSource } from '../../application/ports/repositories';
@@ -32,24 +32,40 @@ const COPY: Record<CollectionSource, { icon: IconName; title: string; body: stri
 export function CollectionScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
   const onboarding = useSession((s) => s.status) === 'onboarding';
+  const currentUserId = useSession((s) => s.vault?.userId ?? null);
   const services = useServices();
   const { state } = useQuery(() => services.catalog.collectionHealth(), ['collection']);
   const [notifGranted, setNotifGranted] = useState<boolean | null>(null);
+  const [notifOwnerId, setNotifOwnerId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const checkNativeStatus = useCallback(() => {
+    void paisaAndroid.isNotificationAccessEnabled().then(setNotifGranted);
+    void paisaAndroid.getNotificationOwnerUserId().then(setNotifOwnerId);
+  }, []);
 
   useEffect(() => {
-    const check = () => {
-      void paisaAndroid.isNotificationAccessEnabled().then(setNotifGranted);
-    };
-    check();
+    checkNativeStatus();
     const sub = AppState.addEventListener('change', (s) => {
-      if (s === 'active') check();
+      if (s === 'active') checkNativeStatus();
     });
     return () => sub.remove();
-  }, []);
+  }, [checkNativeStatus]);
+
+  const handleToggle = async (source: CollectionSource, enabled: boolean) => {
+    setError(null);
+    const res = await services.catalog.setCollectionEnabled(source, enabled);
+    if (!res.ok) {
+      setError(res.error.message);
+    }
+    checkNativeStatus();
+  };
+
   return (
     <Screen footer={onboarding ? <Button label="Continue" arrow="forward" onPress={() => navigation.navigate('Review')} /> : undefined}>
       <ScreenHeader title="Transaction collection" onBack={navigation.goBack} subtitle={onboarding ? 'Step 3 of 3' : undefined} />
       <Text style={[type.body, { color: colors.grey }]}>Choose how transactions get into Paisa. Everything stays on this phone.</Text>
+      {error ? <Banner tone="danger" text={error} /> : null}
       {state.status !== 'ready' ? (
         <SkeletonRows count={3} />
       ) : (
@@ -57,16 +73,21 @@ export function CollectionScreen() {
           const c = COPY[h.source];
           const isNotif = h.source === 'notification';
           const unavailable = h.permissionState === 'unavailable' && !isNotif;
+          const ownedByOtherProfile = Boolean(isNotif && notifOwnerId && currentUserId && notifOwnerId !== currentUserId);
           return (
             <Card key={h.source} style={{ gap: space.sm }}>
               <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'flex-start' }}>
-                <Icon name={c.icon} color={unavailable ? colors.disabled : colors.lime} />
+                <Icon name={c.icon} color={unavailable || ownedByOtherProfile ? colors.disabled : colors.lime} />
                 <View style={{ flex: 1, gap: 4 }}>
                   <Text style={[type.cardTitle, unavailable && { color: colors.grey }]}>{c.title}</Text>
                   <Text style={type.caption}>{c.body}</Text>
                   {isNotif ? (
-                    <Text style={[type.captionMedium, { color: notifGranted ? colors.lime : colors.warning }]}>
-                      {notifGranted ? 'Android notification access granted' : 'Android notification access not granted'}
+                    <Text style={[type.captionMedium, { color: ownedByOtherProfile ? colors.warning : notifGranted ? colors.lime : colors.warning }]}>
+                      {ownedByOtherProfile
+                        ? 'Assigned to another profile on this phone'
+                        : notifGranted
+                          ? 'Android notification access granted'
+                          : 'Android notification access not granted'}
                     </Text>
                   ) : null}
                 </View>
@@ -75,10 +96,15 @@ export function CollectionScreen() {
                 ) : unavailable ? (
                   <Text style={type.captionMedium}>Unavailable</Text>
                 ) : (
-                  <Toggle label={c.title} value={h.enabled} onChange={(v) => void services.catalog.setCollectionEnabled(h.source, v)} />
+                  <Toggle
+                    label={c.title}
+                    value={h.enabled && !ownedByOtherProfile}
+                    disabled={ownedByOtherProfile}
+                    onChange={(v) => void handleToggle(h.source, v)}
+                  />
                 )}
               </View>
-              {isNotif && !notifGranted ? (
+              {isNotif && !notifGranted && !ownedByOtherProfile ? (
                 <Button
                   label="Open Android Notification Access"
                   variant="secondary"

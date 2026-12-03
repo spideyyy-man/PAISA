@@ -5,11 +5,12 @@ import type { ReminderSettings } from '../../application/use-cases/reminders';
 import { Button, Card, colors, ListRow, Screen, ScreenHeader, SectionHeader, SelectField, Toggle, type } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
 import { usePreferences } from '../../app/state/preferences';
-import { useServices } from '../../app/state/session';
+import { useServices, useSession } from '../../app/state/session';
 
 /** S78 / P-23. */
 export function PreferencesScreen({ navigation }: AppScreen<'Preferences'>) {
   const services = useServices();
+  const auth = useSession((s) => s.auth);
   const { privacyMode, reduceMotion, set } = usePreferences();
   const [rem, setRem] = useState<ReminderSettings | null>(null);
 
@@ -17,8 +18,16 @@ export function PreferencesScreen({ navigation }: AppScreen<'Preferences'>) {
     void services.reminders.getSettings().then(setRem);
   }, [services]);
 
+  const resolveReminderOpts = async () => {
+    const users = auth ? await auth.listUsers().catch(() => null) : null;
+    return users ? { isMultiUserDevice: users.length > 1 } : undefined;
+  };
+
   const updateRem = (patch: Partial<ReminderSettings>) => {
-    void services.reminders.updateSettings(patch).then(setRem);
+    void (async () => {
+      const opts = await resolveReminderOpts();
+      setRem(await services.reminders.updateSettings(patch, opts));
+    })();
   };
 
   return (
@@ -53,7 +62,16 @@ export function PreferencesScreen({ navigation }: AppScreen<'Preferences'>) {
                 { value: '22', label: '10:00 PM' },
               ]}
             />
-            <Button label="Snooze for today" variant="secondary" onPress={() => void services.reminders.snoozeToday().then(setRem)} />
+            <Button
+              label="Snooze for today"
+              variant="secondary"
+              onPress={() =>
+                void (async () => {
+                  const opts = await resolveReminderOpts();
+                  setRem(await services.reminders.snoozeToday(opts));
+                })()
+              }
+            />
           </>
         ) : null}
       </Card>
@@ -79,7 +97,7 @@ export function AboutScreen({ navigation }: AppScreen<'About'>) {
         Paisa is local-first. It has no server, no cloud sync and no analytics. Sign-in, balances and reports are calculated on this phone from what you record. Balances are calculated from your records; they are not read from your bank and can differ from it until you reconcile.
       </Text>
       <Text style={[type.body, { color: colors.grey }]}>
-        Each person who uses this phone has a separate encrypted database. Paisa does not read SMS or notifications in this version.
+        Each person who uses this phone has a separate encrypted database. Paisa never reads SMS, and optional payment notification capture is encrypted on-device and isolated to a single profile.
       </Text>
       <SectionHeader title="Open-source software" />
       <Text style={[type.caption, { color: colors.grey }]}>

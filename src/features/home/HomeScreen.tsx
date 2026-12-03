@@ -23,6 +23,8 @@ type Props = CompositeScreenProps<BottomTabScreenProps<TabParams, 'Home'>, Nativ
 export function HomeScreen({ navigation }: Props) {
   const services = useServices();
   const name = useSession((s) => s.vault?.displayName ?? '');
+  const userId = useSession((s) => s.vault?.userId ?? '');
+  const auth = useSession((s) => s.auth);
   const privacy = usePreferences((s) => s.privacyMode);
   const setPrefs = usePreferences((s) => s.set);
   const { state, refetch, refreshing } = useQuery(
@@ -39,15 +41,19 @@ export function HomeScreen({ navigation }: Props) {
       void paisaAndroid.getPendingShare().then((s) => {
         if (s) navigation.navigate('ShareReceipt');
       });
-      void services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item));
-      void services.reminders.syncSchedule();
+      void services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item), { userId });
+      void (async () => {
+        const users = auth ? await auth.listUsers().catch(() => null) : null;
+        const opts = users ? { isMultiUserDevice: users.length > 1 } : undefined;
+        await services.reminders.syncSchedule(opts);
+      })();
     };
     syncNative();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') syncNative();
     });
     return () => sub.remove();
-  }, [navigation, services]);
+  }, [auth, navigation, services, userId]);
 
   const togglePrivacy = () => {
     setPrefs({ privacyMode: !privacy });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { paisaAndroid } from '../../../modules/paisa-android';
 import { notFound, type AppError } from '../../domain/errors';
 import { err, ok, type Result } from '../../shared/result';
 import type { Category, CollectionSource, PaymentSource } from '../ports/repositories';
@@ -111,6 +112,24 @@ export function catalogUseCases(ctx: VaultContext) {
         phase: 2,
         message: 'This source is not available. See Collection preferences for why.',
       });
+    if (source === 'notification') {
+      const activeUserId = ctx.userId?.trim() || null;
+      const currentOwner = await paisaAndroid.getNotificationOwnerUserId();
+      if (enabled) {
+        if (currentOwner && activeUserId && currentOwner !== activeUserId) {
+          return err({
+            code: 'conflict',
+            kind: 'duplicate_name',
+            message: 'Payment app notifications are already active for another profile on this phone. Turn them off there first so notifications never mix.',
+          });
+        }
+        if (activeUserId) {
+          await paisaAndroid.setNotificationOwnerUserId(activeUserId);
+        }
+      } else if (activeUserId && currentOwner === activeUserId) {
+        await paisaAndroid.setNotificationOwnerUserId(null);
+      }
+    }
     await repos.collection.setEnabled(source, enabled, clock.now());
     events.emit('collection');
     return ok(undefined);

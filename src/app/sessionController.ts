@@ -1,4 +1,5 @@
 import { AppState, type AppStateStatus } from 'react-native';
+import { paisaAndroid } from '../../modules/paisa-android';
 import type { Clock, CryptoPort, DatabaseOpener, FilePort, Ids, ScreenSecurityPort, SecureStorePort } from '../application/ports/platform';
 import type { AppError } from '../domain/errors';
 import { BACKUP_MIME } from '../security/backupFormat';
@@ -50,15 +51,30 @@ export async function boot(p: Platform): Promise<void> {
 export async function enterVault(vault: VaultHandle, recoveryCode?: string): Promise<void> {
   if (!platform) throw new Error('not booted');
   const epoch = ++sessionEpoch;
-  const services = servicesForVault(vault.db, platform.clock, platform.ids);
+  const services = servicesForVault(vault.db, platform.clock, platform.ids, {
+    userId: vault.userId,
+    isMultiUserDevice: async () => (((await useSession.getState().auth?.listUsers())?.length ?? 0) > 1),
+  });
   try {
-    const [privacy, motion, autoLock, onboarded, blockShots] = await Promise.all([
+    const [privacy, motion, autoLock, onboarded, blockShots, collection, allUsers, ownerId] = await Promise.all([
       services.catalog.getSetting<boolean>('privacy_mode'),
       services.catalog.getSetting<boolean>('reduce_motion'),
       services.catalog.getSetting<number>('auto_lock_minutes'),
       services.catalog.getSetting<number>('onboarding_completed_at'),
       services.catalog.getSetting<boolean>('block_screenshots'),
+      services.catalog.collectionHealth(),
+      useSession.getState().auth?.listUsers().catch(() => []) ?? Promise.resolve([]),
+      paisaAndroid.getNotificationOwnerUserId().catch(() => null),
     ]);
+    // Reconcile native notification spool owner against active registry users (cleans up deleted or ERASE-reset owners)
+    let activeOwner = ownerId;
+    if (activeOwner && allUsers.length > 0 && !allUsers.some((u) => u.id === activeOwner)) {
+      await paisaAndroid.setNotificationOwnerUserId(null).catch(() => undefined);
+      activeOwner = null;
+    }
+    if (!activeOwner && allUsers.length <= 1 && collection.find((c) => c.source === 'notification')?.enabled) {
+      await paisaAndroid.setNotificationOwnerUserId(vault.userId).catch(() => undefined);
+    }
     if (epoch !== sessionEpoch) {
       services.events.clear();
       await vault.db.close().catch(() => undefined);
@@ -210,8 +226,13 @@ export async function restoreAsNewUser(input: { fileText: string; fileName: stri
 export async function deleteMyData(password: string): Promise<Result<void, AppError>> {
   const { auth, vault } = useSession.getState();
   if (!auth || !vault) return err(notSignedIn);
-  const r = await auth.deleteUser({ userId: vault.userId, password, closeCurrent: async () => void (await closeVault()) });
+  const deletedUserId = vault.userId;
+  const r = await auth.deleteUser({ userId: deletedUserId, password, closeCurrent: async () => void (await closeVault()) });
   if (!r.ok) return r;
+  const currentOwner = await paisaAndroid.getNotificationOwnerUserId().catch(() => null);
+  if (currentOwner === deletedUserId) {
+    await paisaAndroid.setNotificationOwnerUserId(null).catch(() => undefined);
+  }
   await platform?.screen.setBlocked(false).catch(() => undefined);
   useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: null });
   return ok(undefined);

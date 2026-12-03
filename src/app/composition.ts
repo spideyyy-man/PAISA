@@ -36,6 +36,37 @@ export function createVaultServices(ctx: VaultContext, connectivityProvider: Ban
 
 export type VaultServices = ReturnType<typeof createVaultServices>;
 
-export function servicesForVault(db: SqlExecutor, clock: Clock, ids: Ids, connectivityProvider?: BankConnectivityProvider): VaultServices {
-  return createVaultServices({ repos: vaultRepositories(db), uow: vaultUnitOfWork(db), clock, ids, events: createEventBus() }, connectivityProvider);
+export type VaultServiceOptions = {
+  userId?: string;
+  isMultiUserDevice?: () => Promise<boolean> | boolean;
+  connectivityProvider?: BankConnectivityProvider;
+};
+
+function isBankConnectivityProvider(
+  v: VaultServiceOptions | BankConnectivityProvider | undefined,
+): v is BankConnectivityProvider {
+  return Boolean(v && 'startConsent' in v);
+}
+
+export function servicesForVault(
+  db: SqlExecutor,
+  clock: Clock,
+  ids: Ids,
+  optionsOrProvider?: VaultServiceOptions | BankConnectivityProvider,
+): VaultServices {
+  const opts: VaultServiceOptions = isBankConnectivityProvider(optionsOrProvider)
+    ? { connectivityProvider: optionsOrProvider }
+    : (optionsOrProvider ?? {});
+  return createVaultServices(
+    {
+      repos: vaultRepositories(db),
+      uow: vaultUnitOfWork(db),
+      clock,
+      ids,
+      events: createEventBus(),
+      userId: opts.userId,
+      isMultiUserDevice: opts.isMultiUserDevice,
+    },
+    opts.connectivityProvider,
+  );
 }
