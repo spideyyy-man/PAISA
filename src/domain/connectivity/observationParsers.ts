@@ -20,23 +20,89 @@ export type ParsedObservation = {
   parseError: string | null;
 };
 
-const AMOUNT_RE = /(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i;
-const UTR_RE = /(?:utr|upi\s*ref(?:\s*no\.?)?|ref(?:\s*no\.?)?|rrn|txn\s*id)[:\s#-]*([a-z0-9]{8,22})/i;
+const UTR_RE =
+  /(?:utr|upi\s*(?:transaction\s*)?id|upi\s*ref(?:\s*no\.?)?|ref(?:\s*no\.?)?|rrn|txn\s*id|transaction\s*id)[:\s#-]*([a-z0-9]{8,24})/i;
 const LAST4_RE = /(?:a\/c|acct|account|card|xx|\*\*|x+)\s*[x*\-\s]*(\d{4})\b/i;
 const VPA_RE = /\b([a-z0-9.\-_]{2,}@[a-z]{2,})\b/i;
-const BAL_RE = /(?:avl\.?\s*bal(?:ance)?|available\s*bal(?:ance)?|ledger\s*bal(?:ance)?|clear\s*bal(?:ance)?|bal(?:ance)?)[:\s]*(?:is\s*)?(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/i;
+const BAL_RE =
+  /\b(?:avl\.?\s*bal(?:ance)?|available\s*bal(?:ance)?|ledger\s*bal(?:ance)?|clear\s*bal(?:ance)?|closing\s*bal(?:ance)?|updated\s*bal(?:ance)?|eff(?:ective)?\.?\s*bal(?:ance)?|a\/c\s*bal(?:ance)?|bal(?:ance)?)\s*[:=-]*\s*(?:is\s*)?(?:₹|rs\.?|inr)\s*([0-9](?:[0-9,]*[0-9])?(?:\.[0-9]{1,2})?)(?![0-9]|\.[0-9])/i;
+
+const MASK_BAL_OR_LIMIT_RE =
+  /\b(?:avl\.?\s*bal(?:ance)?|available\s*bal(?:ance)?|ledger\s*bal(?:ance)?|clear\s*bal(?:ance)?|closing\s*bal(?:ance)?|updated\s*bal(?:ance)?|eff(?:ective)?\.?\s*bal(?:ance)?|wallet\s*bal(?:ance)?|fampay\s*bal(?:ance)?|a\/c\s*bal(?:ance)?|bal(?:ance)?|avl\.?\s*lmt|avl\.?\s*limit|available\s*limit|credit\s*limit)\b(?:\s+is)?\s*[:=-]*\s*(?:₹|rs\.?|inr)?\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*(?:cr|dr))?/gi;
+const MASK_REF_SPAN_RE =
+  /\b(?:utr|upi\s*(?:transaction\s*)?id|upi\s*ref(?:\s*no\.?)?|upi\s*txn\s*id|ref(?:\s*no\.?)?|rrn|txn\s*id|transaction\s*id)\s*[:#-]*\s*[a-z0-9-]{6,26}\b/gi;
+const MASK_GLUED_REF_RE = /\b(?:inr|rs)[0-9]{8,}(?![0-9.]|[a-z])/gi;
+const MASK_ALNUM_CURRENCY_RE = /(?:₹|\brs\.?|\binr)\s*[0-9][0-9.,]*[a-z][a-z0-9]*/gi;
+const INLINE_PROMO_RE =
+  /\b(?:(?:scratch(?:\s+card)?\s+(?:to\s+)?)?(?:get|win|earn|unlock|claim|avail)(?:\s+(?:up\s*to|upto|flat|assured))?|(?:up\s*to|upto|flat))\s*(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?(?:\s+(?:cashback|voucher|reward|rewards|off|discount|bonus))?(?:\s+on\s+(?:orders?|txns?|transactions?|payments?|recharges?)\s+(?:above|over|of)\s*(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]{1,2})?)?/gi;
+const PROMO_OFFER_TRIGGER_RE =
+  /\b(?:get|win|earn|up\s*to|upto|flat|scratch(?:\s+card)?|unlock|claim|avail|min(?:imum)?\s+(?:txn|transaction|order)|orders?\s+above|next\s+(?:order|payment|recharge)|offer|promo)\b/i;
+const PROMO_REWARD_NOUN_RE = /\b(?:cashback|reward|rewards|voucher|coupon|off|discount|bonus|assured)\b/i;
+const COMPLETED_POSTING_PHRASE_RE = /\b(?:credited\s+to|debited\s+from|received\s+in|deposited\s+in)\b/i;
+const CURRENCY_CANDIDATE_RE =
+  /(?<![A-Za-z0-9])(₹|(?:rs\.?|inr)(?![A-Za-z]))(\s*)([0-9](?:[0-9,]*[0-9])?(?:\.[0-9]{1,2})?)(?![0-9A-Za-z]|\.[0-9]|,[0-9])/gi;
+const TX_VERB_RE =
+  /\b(?:debited|credited|paid|received|sent|spent|withdrawn|deducted|charged|transferred|refunded|deposited)\b/i;
+
+function maskSpaces(s: string, re: RegExp): string {
+  return s.replace(re, (m) => m.replace(/[^\r\n]/g, ' '));
+}
+
+function isSpeculativePromoClause(clause: string): boolean {
+  return (
+    PROMO_OFFER_TRIGGER_RE.test(clause) &&
+    PROMO_REWARD_NOUN_RE.test(clause) &&
+    !COMPLETED_POSTING_PHRASE_RE.test(clause)
+  );
+}
+
+function stripPromoClauses(text: string): string {
+  const parts = text.split(/([\r\n!?;]+|(?<!\brs)\.\s+|\s+·\s+|,\s+(?=[A-Za-z])|\s+-\s+(?=[A-Za-z]))/i);
+  const clauseCleaned = parts
+    .map((part) => (isSpeculativePromoClause(part) ? part.replace(/[^\r\n]/g, ' ') : part))
+    .join('');
+  return maskSpaces(clauseCleaned, INLINE_PROMO_RE);
+}
 
 function extractAmount(text: string): Paise | null {
-  const m = AMOUNT_RE.exec(text);
-  if (!m?.[1]) return null;
-  const parsed = parsePaise(m[1]);
-  return parsed.ok && parsed.value > 0 ? parsed.value : null;
+  let masked = stripPromoClauses(text);
+  masked = maskSpaces(masked, MASK_BAL_OR_LIMIT_RE);
+  masked = maskSpaces(masked, MASK_REF_SPAN_RE);
+  masked = maskSpaces(masked, MASK_GLUED_REF_RE);
+  masked = maskSpaces(masked, MASK_ALNUM_CURRENCY_RE);
+
+  type Candidate = { paise: Paise; score: number; order: number };
+  const candidates: Candidate[] = [];
+  CURRENCY_CANDIDATE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  let order = 0;
+
+  while ((m = CURRENCY_CANDIDATE_RE.exec(masked)) !== null) {
+    const prefix = m[1] ?? '';
+    const gap = m[2] ?? '';
+    const rawNumber = m[3] ?? '';
+    const cleanDigits = rawNumber.replace(/,/g, '');
+    if (/^(?:inr|rs)$/i.test(prefix) && gap.length === 0 && !rawNumber.includes('.') && cleanDigits.length >= 8) {
+      continue;
+    }
+    const parsed = parsePaise(rawNumber);
+    if (!parsed.ok || parsed.value <= 0) continue;
+
+    const start = Math.max(0, m.index - 48);
+    const end = Math.min(masked.length, m.index + m[0].length + 48);
+    const windowText = masked.slice(start, end);
+    const score = TX_VERB_RE.test(windowText) ? 40 : 5;
+    candidates.push({ paise: parsed.value, score, order: order++ });
+  }
+
+  candidates.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.order - b.order));
+  return candidates[0]?.paise ?? null;
 }
 
 function extractDirection(text: string): 'debit' | 'credit' | null {
-  const low = text.toLowerCase();
-  if (/\b(reversed|reversal|refunded|refund|credited|received|deposited|cashback)\b/.test(low)) return 'credit';
-  if (/\b(debited|paid|sent|spent|withdrawn|deducted|charged|purchase|transferred to)\b/.test(low)) return 'debit';
+  const cleaned = stripPromoClauses(text).toLowerCase();
+  if (/\b(reversed|reversal|refunded|refund|credited|received|deposited|cashback)\b/.test(cleaned)) return 'credit';
+  if (/\b(debited|paid|sent|spent|withdrawn|deducted|charged|purchase|transferred(?:\s+to)?)\b/.test(cleaned)) return 'debit';
   return null;
 }
 
@@ -50,7 +116,11 @@ function extractStatus(text: string): TxStatus {
 }
 
 function extractMerchant(text: string): string | null {
-  const toMatch = /\b(?:to|at|towards|paid to|from)\s+([A-Za-z0-9][A-Za-z0-9 &._'-]{1,40}?)(?:\s+(?:on|via|using|ref|utr|upi|bal|for|with)\b|[.,;]|$)/i.exec(text);
+  const cleaned = stripPromoClauses(text);
+  const toMatch =
+    /\b(?:paid\s+to|transferred\s+to|to|at|towards|from)\s+([A-Za-z0-9][A-Za-z0-9 &._'-]{1,120}?)(?:\s+(?:on|via|using|ref|utr|upi|bal|avl|for|with)\b|[.,;\r\n]|$)/i.exec(
+      cleaned,
+    );
   if (toMatch?.[1]) return toMatch[1].trim().slice(0, 60);
   return null;
 }
@@ -67,7 +137,9 @@ function extractBalance(text: string): { balancePaise: Paise | null; balanceType
 
 /** Deterministic parser for Android payment app notifications (GPay, PhonePe, BHIM, WhatsApp Pay, FamApp, etc.). */
 export function parseNotificationObservation(input: { packageName?: string | null; title?: string | null; body: string }): ParsedObservation {
-  const full = [input.title, input.body].filter(Boolean).join(' · ').trim();
+  const normTitle = input.title?.replace(/[\u00A0\u202F]/g, ' ').trim() || null;
+  const normBody = input.body.replace(/[\u00A0\u202F]/g, ' ').trim();
+  const full = [normTitle, normBody].filter(Boolean).join(' · ').trim();
   const paymentApp = findPaymentAppByPackage(input.packageName);
   const amountPaise = extractAmount(full);
   const direction = extractDirection(full);
@@ -78,7 +150,7 @@ export function parseNotificationObservation(input: { packageName?: string | nul
   const accountHintLast4 = last4Match?.[1] ?? null;
   const vpaMatch = VPA_RE.exec(full);
   const vpaHint = vpaMatch?.[1]?.toLowerCase() ?? null;
-  const merchant = extractMerchant(full) ?? (input.title?.trim() ? input.title.trim().slice(0, 60) : null);
+  const merchant = extractMerchant(full) ?? (normTitle ? normTitle.slice(0, 60) : null);
   const { balancePaise, balanceType } = extractBalance(full);
   const isStoredValueWalletEvent =
     Boolean(paymentApp?.canHoldStoredValue) &&
@@ -113,7 +185,7 @@ export function parseNotificationObservation(input: { packageName?: string | nul
 
 /** Deterministic parser for Indian bank SMS alerts. */
 export function parseBankSmsObservation(input: { sender?: string | null; body: string }): ParsedObservation {
-  const full = input.body.trim();
+  const full = input.body.replace(/[\u00A0\u202F]/g, ' ').trim();
   const amountPaise = extractAmount(full);
   const direction = extractDirection(full);
   const status = extractStatus(full);
