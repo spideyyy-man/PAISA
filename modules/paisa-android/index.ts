@@ -22,8 +22,10 @@ export type NativeSharePayload = {
 type NativeModuleShape = {
   isNotificationAccessEnabled(): Promise<boolean>;
   openNotificationAccessSettings(): Promise<boolean>;
-  drainNotificationSpool(): Promise<NativeNotificationEvent[]>;
-  acknowledgeNotificationSpool(eventIds: string[]): Promise<void>;
+  getNotificationOwnerUserId(): Promise<string | null>;
+  setNotificationOwnerUserId(userId: string | null): Promise<void>;
+  drainNotificationSpool(userId: string): Promise<NativeNotificationEvent[]>;
+  acknowledgeNotificationSpool(userId: string, eventIds: string[]): Promise<void>;
   getPendingShare(): Promise<NativeSharePayload | null>;
   clearPendingShare(): Promise<void>;
   recognizeTextFromImage(uri: string): Promise<string>;
@@ -38,9 +40,14 @@ export const paisaAndroid = {
   isAvailable: () => native !== null,
   isNotificationAccessEnabled: async (): Promise<boolean> => (native ? native.isNotificationAccessEnabled() : false),
   openNotificationAccessSettings: async (): Promise<boolean> => (native ? native.openNotificationAccessSettings() : false),
-  drainNotificationSpool: async (): Promise<NativeNotificationEvent[]> => (native ? native.drainNotificationSpool() : []),
-  acknowledgeNotificationSpool: async (eventIds: string[]): Promise<void> => {
-    if (native && eventIds.length > 0) await native.acknowledgeNotificationSpool(eventIds);
+  getNotificationOwnerUserId: async (): Promise<string | null> => (native ? native.getNotificationOwnerUserId() : null),
+  setNotificationOwnerUserId: async (userId: string | null): Promise<void> => {
+    if (native) await native.setNotificationOwnerUserId(userId);
+  },
+  drainNotificationSpool: async (userId: string): Promise<NativeNotificationEvent[]> =>
+    native && userId.trim() ? native.drainNotificationSpool(userId) : [],
+  acknowledgeNotificationSpool: async (userId: string, eventIds: string[]): Promise<void> => {
+    if (native && userId.trim() && eventIds.length > 0) await native.acknowledgeNotificationSpool(userId, eventIds);
   },
   getPendingShare: async (): Promise<NativeSharePayload | null> => (native ? native.getPendingShare() : null),
   clearPendingShare: async (): Promise<void> => {

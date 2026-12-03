@@ -29,14 +29,24 @@ class PaisaAndroidModule : Module() {
       true
     }
 
-    AsyncFunction("drainNotificationSpool") {
-      val ctx = appContext.reactContext ?: return@AsyncFunction emptyList<Map<String, Any?>>()
-      NotificationSpool.readAll(ctx)
+    AsyncFunction("getNotificationOwnerUserId") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      NotificationSpool.getOwnerUserId(ctx)
     }
 
-    AsyncFunction("acknowledgeNotificationSpool") { eventIds: List<String> ->
+    AsyncFunction("setNotificationOwnerUserId") { userId: String? ->
       val ctx = appContext.reactContext ?: return@AsyncFunction null
-      NotificationSpool.acknowledge(ctx, eventIds)
+      NotificationSpool.setOwnerUserId(ctx, userId)
+    }
+
+    AsyncFunction("drainNotificationSpool") { userId: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction emptyList<Map<String, Any?>>()
+      NotificationSpool.readAll(ctx, userId)
+    }
+
+    AsyncFunction("acknowledgeNotificationSpool") { userId: String, eventIds: List<String> ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      NotificationSpool.acknowledge(ctx, userId, eventIds)
     }
 
     AsyncFunction("getPendingShare") {
