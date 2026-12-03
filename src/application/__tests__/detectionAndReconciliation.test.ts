@@ -189,4 +189,103 @@ describe('Notification parsers, Share-to-Paisa receipt ingestion, Reconciliation
     const bal = await v.accounts.listWithBalances();
     expect(bal.ok && bal.value.accounts[0]!.calculated).toBe(250000 - 18000);
   });
+
+  test('share_intent forwards explicit localDate into occurredAt/dedupeKey and keeps non-completed statuses out of confirmed balances', async () => {
+    const v = await makeVault();
+    const acc = await v.accounts.create({
+      name: 'Kotak Savings',
+      institution: 'Kotak',
+      kind: 'savings',
+      last4: '4422',
+      openingBalance: 100000,
+      openingBalanceDate: '2026-11-01',
+    });
+    expect(acc.ok).toBe(true);
+    if (!acc.ok) return;
+
+    const first = await v.ingestion.ingestObservation({
+      source: 'share_intent',
+      rawText: 'Paid ₹250.00 to PG',
+      localDate: '2026-11-10' as LocalDate,
+      accountId: acc.value.id,
+      structured: {
+        amountPaise: 25000 as never,
+        direction: 'debit',
+        status: 'completed',
+        merchant: 'PG',
+      },
+    });
+    expect(first.ok && first.value.kind === 'created_unclassified').toBe(true);
+    if (!first.ok || first.value.kind !== 'created_unclassified') return;
+
+    const stored = await v.ctx.repos.transactions.findById(first.value.transactionId);
+    expect(stored?.localDate).toBe('2026-11-10');
+
+    // Re-sharing identical receipt on the same localDate deduplicates
+    const repeatSameDay = await v.ingestion.ingestObservation({
+      source: 'share_intent',
+      rawText: 'Paid ₹250.00 to PG',
+      localDate: '2026-11-10' as LocalDate,
+      accountId: acc.value.id,
+      structured: {
+        amountPaise: 25000 as never,
+        direction: 'debit',
+        status: 'completed',
+        merchant: 'PG',
+      },
+    });
+    expect(repeatSameDay.ok && repeatSameDay.value.kind === 'duplicate_ignored').toBe(true);
+
+    // Identical amount + merchant on an adjacent calendar date remains a distinct transaction
+    const nextDay = await v.ingestion.ingestObservation({
+      source: 'share_intent',
+      rawText: 'Paid ₹250.00 to PG',
+      localDate: '2026-11-11' as LocalDate,
+      accountId: acc.value.id,
+      structured: {
+        amountPaise: 25000 as never,
+        direction: 'debit',
+        status: 'completed',
+        merchant: 'PG',
+      },
+    });
+    expect(nextDay.ok && nextDay.value.kind === 'created_unclassified').toBe(true);
+
+    // Non-completed share_intent ('pending' and 'failed') records provisional items without changing confirmed balance
+    const pendingShare = await v.ingestion.ingestObservation({
+      source: 'share_intent',
+      rawText: 'Payment of ₹400.00 pending',
+      localDate: '2026-11-12' as LocalDate,
+      accountId: acc.value.id,
+      structured: {
+        amountPaise: 40000 as never,
+        direction: 'debit',
+        status: 'pending',
+        merchant: 'Pending Shop',
+      },
+    });
+    expect(pendingShare.ok && pendingShare.value.kind === 'created_unclassified').toBe(true);
+
+    const failedShare = await v.ingestion.ingestObservation({
+      source: 'share_intent',
+      rawText: 'Payment of ₹900.00 failed',
+      localDate: '2026-11-12' as LocalDate,
+      accountId: acc.value.id,
+      structured: {
+        amountPaise: 90000 as never,
+        direction: 'debit',
+        status: 'failed',
+        merchant: 'Failed Shop',
+      },
+    });
+    expect(failedShare.ok && failedShare.value.kind === 'created_unclassified').toBe(true);
+
+    const bal = await v.accounts.listWithBalances();
+    expect(bal.ok).toBe(true);
+    if (bal.ok) {
+      // Only the two ₹250 completed postings (₹500 total) reduce confirmed balance: 100000 - 50000 = 50000
+      expect(bal.value.accounts[0]!.calculated).toBe(50000);
+      expect(bal.value.accounts[0]!.pending).toBe(-40000);
+    }
+  });
 });

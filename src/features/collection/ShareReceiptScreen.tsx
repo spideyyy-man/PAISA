@@ -2,9 +2,23 @@ import { useEffect, useState } from 'react';
 import { Text, View } from 'react-native';
 import { paisaAndroid, type NativeSharePayload } from '../../../modules/paisa-android';
 import { parseReceiptText, validateSharePayload } from '../../domain/connectivity/receiptParser';
+import type { LocalDate } from '../../domain/dates/localDate';
 import { formatPaise, parsePaise, paiseToInput } from '../../domain/money/paise';
+import type { TxStatus } from '../../domain/transactions/transaction';
 import {
-  Banner, Button, Card, colors, ErrorState, Screen, ScreenHeader, SelectField, SkeletonRows, space, TextField, type,
+  Banner,
+  Button,
+  Card,
+  colors,
+  DateField,
+  ErrorState,
+  Screen,
+  ScreenHeader,
+  SelectField,
+  SkeletonRows,
+  space,
+  TextField,
+  type,
 } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
@@ -13,6 +27,7 @@ import { unwrap, useQuery } from '../../app/useQuery';
 /** S-Share: Share-to-Paisa receipt & screenshot ingestion. Never auto-posts uncertain OCR as completed. */
 export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   const services = useServices();
+  const today = services.summaries.today();
   const { state: accState } = useQuery(
     async () => ({
       accounts: (await unwrap(services.accounts.listWithBalances())).accounts,
@@ -26,11 +41,14 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   const [error, setError] = useState<string | null>(null);
   const [rawText, setRawText] = useState('');
   const [amountText, setAmountText] = useState('');
+  const [receiptDate, setReceiptDate] = useState<LocalDate>(today);
   const [merchant, setMerchant] = useState('');
   const [reference, setReference] = useState('');
   const [direction, setDirection] = useState<'debit' | 'credit'>('debit');
   const [accountId, setAccountId] = useState<string | null>(null);
   const [categoryId, setCategoryId] = useState<string | null>(null);
+  const [parsedStatus, setParsedStatus] = useState<TxStatus>('unknown');
+  const [ambiguousAmount, setAmbiguousAmount] = useState(false);
   const [confidence, setConfidence] = useState(0);
   const [busy, setBusy] = useState(false);
 
@@ -61,9 +79,12 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         setRawText(text);
         const parsed = parseReceiptText(text);
         if (parsed.amountPaise) setAmountText(paiseToInput(parsed.amountPaise));
+        setReceiptDate(parsed.localDate ?? services.summaries.today());
         if (parsed.merchant) setMerchant(parsed.merchant);
         if (parsed.reference) setReference(parsed.reference);
         if (parsed.direction) setDirection(parsed.direction);
+        setParsedStatus(parsed.status);
+        setAmbiguousAmount(parsed.ambiguousAmount);
         setConfidence(parsed.confidence);
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : 'Could not read the shared receipt.');
@@ -74,7 +95,9 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [services]);
+
+  const isNonCompleted = parsedStatus === 'pending' || parsedStatus === 'failed' || parsedStatus === 'reversed';
 
   const handleSave = async (classifyNow: boolean) => {
     const amt = parsePaise(amountText);
@@ -84,14 +107,20 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
     }
     setBusy(true);
     setError(null);
+    const saveStatus: TxStatus = isNonCompleted
+      ? parsedStatus
+      : confidence >= 70 && !ambiguousAmount
+        ? 'completed'
+        : 'unknown';
     const res = await services.ingestion.ingestObservation({
       source: 'share_intent',
       rawText: rawText || `${direction === 'debit' ? 'Paid' : 'Received'} ${formatPaise(amt.value)} ${merchant} ${reference}`.trim(),
+      localDate: receiptDate,
       accountId: accountId || null,
       structured: {
         amountPaise: amt.value,
         direction,
-        status: confidence >= 70 ? 'completed' : 'unknown',
+        status: saveStatus,
         reference: reference.trim() || null,
         merchant: merchant.trim() || null,
       },
@@ -131,6 +160,24 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   const accounts = accState.status === 'ready' ? accState.data.accounts : [];
   const categories = accState.status === 'ready' ? (direction === 'credit' ? accState.data.incomeCats : accState.data.expenseCats) : [];
 
+  const bannerProps: { tone: 'info' | 'warning' | 'danger'; icon: 'info' | 'triangle-alert'; text: string } = isNonCompleted
+    ? {
+        tone: parsedStatus === 'failed' ? 'danger' : 'warning',
+        icon: 'triangle-alert',
+        text: `Receipt status appears ${parsedStatus}. Verify before saving — non-completed items do not change confirmed balances.`,
+      }
+    : ambiguousAmount || confidence < 70
+      ? {
+          tone: 'warning',
+          icon: 'triangle-alert',
+          text: `Multiple amounts or uncertain text detected (${confidence}% confidence). Verify the amount, date, and direction carefully.`,
+        }
+      : {
+          tone: 'info',
+          icon: 'info',
+          text: `Extracted with ${confidence}% confidence. Review the date and details below before saving.`,
+        };
+
   return (
     <Screen
       footer={
@@ -142,15 +189,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
       }
     >
       <ScreenHeader title="Shared receipt" onBack={() => void handleDiscard()} />
-      <Banner
-        tone={confidence >= 70 ? 'info' : 'warning'}
-        icon={confidence >= 70 ? 'info' : 'triangle-alert'}
-        text={
-          confidence >= 70
-            ? `Extracted with ${confidence}% confidence. Review the details below before saving.`
-            : `Low extraction confidence (${confidence}%). Verify the amount, direction, and account carefully.`
-        }
-      />
+      <Banner tone={bannerProps.tone} icon={bannerProps.icon} text={bannerProps.text} />
       <Card style={{ gap: space.md }}>
         <SelectField
           label="Direction"
@@ -162,6 +201,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
           ]}
         />
         <TextField label="Amount (₹)" value={amountText} onChangeText={setAmountText} keyboardType="decimal-pad" />
+        <DateField label="Receipt date" value={receiptDate} onChange={setReceiptDate} maximumDate={today} />
         <TextField label="Merchant / Payee" value={merchant} onChangeText={setMerchant} maxLength={60} />
         <TextField label="UTR / Reference (optional)" value={reference} onChangeText={setReference} maxLength={64} />
         <SelectField

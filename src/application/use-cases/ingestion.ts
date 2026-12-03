@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { toLocalDate, type EpochMs } from '../../domain/dates/localDate';
+import { isLocalDate, toLocalDate, type EpochMs, type LocalDate } from '../../domain/dates/localDate';
 import { invariant, notFound, type AppError } from '../../domain/errors';
 import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
 import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe } from '../../domain/matching/matchScore';
@@ -34,6 +34,7 @@ export type ObservationInput = {
   title?: string | null;
   rawText: string;
   occurredAt?: EpochMs;
+  localDate?: LocalDate | null;
   parserVersion?: string;
   /** Explicit accountId when known from an authorized bank provider (AA) or user-confirmed share. */
   accountId?: string | null;
@@ -139,8 +140,9 @@ export function ingestionUseCases(ctx: VaultContext) {
   async function ingestObservation(input: ObservationInput): Promise<Result<IngestionOutcome, AppError>> {
     const now = clock.now();
     const tz = clock.tzOffsetMin();
-    const occurredAt = input.occurredAt ?? now;
-    const localDate = toLocalDate(occurredAt, tz);
+    const explicitLocalDate = input.localDate && isLocalDate(input.localDate) ? input.localDate : null;
+    const occurredAt = input.occurredAt ?? (explicitLocalDate ? noonOf(explicitLocalDate, tz) : now);
+    const localDate = explicitLocalDate ?? toLocalDate(occurredAt, tz);
 
     const parsed = input.structured
       ? {
@@ -372,10 +374,15 @@ export function ingestionUseCases(ctx: VaultContext) {
       }
 
       const txId = ids.uuid();
+      const resolvedStatus: TxStatus = input.structured
+        ? input.structured.status
+        : parsed.status === 'unknown'
+          ? 'completed'
+          : parsed.status;
       const tx: Transaction = {
         id: txId,
         type: txType,
-        status: parsed.status === 'unknown' ? 'completed' : parsed.status,
+        status: resolvedStatus,
         amount: parsed.amountPaise,
         occurredAt,
         tzOffsetMin: tz,

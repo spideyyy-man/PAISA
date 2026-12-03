@@ -48,3 +48,6 @@ yarn-error.*
 *.aab
 .planning/.cache/
 
+
+.jest-cache/
+
