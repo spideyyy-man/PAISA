@@ -10,6 +10,8 @@ export type EvidenceProbe = {
   reference: string | null;
   accountId: string | null;
   merchant: string | null;
+  /** A reversal is money coming back, so it may link to an original of the opposite direction. */
+  isReversal?: boolean;
 };
 
 export type CandidateTx = {
@@ -91,7 +93,8 @@ export function decideMatch(
     .filter((x): x is { c: (typeof candidates)[number]; s: MatchScore } => x.s !== null);
 
   const exact = scored.filter((x) => x.s.signals.includes('reference') && x.s.signals.includes('account'));
-  if (exact.length === 1 && !exact[0]!.c.hasEvidenceFromSameSource) return { kind: 'auto_link', transactionId: exact[0]!.c.id };
+  // Opposite direction with the same reference is usually a refund: the user decides, never auto-merged.
+  if (exact.length === 1 && !exact[0]!.c.hasEvidenceFromSameSource && (e.isReversal || exact[0]!.s.signals.includes('direction'))) return { kind: 'auto_link', transactionId: exact[0]!.c.id };
 
   const review = scored
     .filter((x) => x.s.score >= REVIEW_THRESHOLD)

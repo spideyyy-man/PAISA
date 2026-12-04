@@ -54,27 +54,25 @@ export function reminderUseCases(ctx: VaultContext) {
     const cfg = await getSettings();
     const t = today();
     const snoozed = cfg.snoozedUntilDate !== null && cfg.snoozedUntilDate >= t;
-    if (!cfg.enabled || snoozed) {
+    if (!cfg.enabled) {
       await paisaAndroid.cancelDailyReminder();
       return;
     }
 
+    // Snoozed or already reconciled: skip today only. Cancelling would stop reminders until the app is reopened.
     const pending = await accountsNeedingReconciliation(t);
-    if (pending.length === 0) {
-      await paisaAndroid.cancelDailyReminder();
-      return;
-    }
+    const skipDate = snoozed || pending.length === 0 ? t : null;
 
     const isMultiUser = await resolveMultiUser(opts);
 
     // Multi-user privacy: never expose account names in OS notifications when multiple local profiles exist
-    const body = isMultiUser
+    const body = isMultiUser || skipDate
       ? 'Open Paisa to reconcile your accounts for today.'
       : pending.length === 1
         ? `Check ${pending[0]!.name} against today's balance.`
         : `${pending.length} accounts (${pending.slice(0, 2).map((a) => a.name).join(', ')}) need a quick balance check.`;
 
-    await paisaAndroid.scheduleDailyReminder(cfg.hour, cfg.minute, true, 'Daily reconciliation', body);
+    await paisaAndroid.scheduleDailyReminder(cfg.hour, cfg.minute, true, 'Daily reconciliation', body, skipDate);
   }
 
   async function updateSettings(patch: Partial<ReminderSettings>, opts?: { isMultiUserDevice?: boolean }): Promise<ReminderSettings> {

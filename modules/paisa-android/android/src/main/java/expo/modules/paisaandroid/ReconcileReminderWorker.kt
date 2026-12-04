@@ -16,7 +16,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class ReconcileReminderWorker(
@@ -86,6 +88,7 @@ class ReconcileReminderWorker(
     private const val KEY_MINUTE = "minute"
     private const val KEY_TITLE = "title"
     private const val KEY_BODY = "body"
+    private const val KEY_SKIP_DATE = "skip_date"
     private const val WORK_NAME = "paisa_daily_reconcile_reminder"
     private const val CHANNEL_ID = "paisa_reconcile_reminders"
     private const val NOTIFICATION_ID = 9001
@@ -98,7 +101,8 @@ class ReconcileReminderWorker(
       minute: Int,
       enabled: Boolean,
       title: String,
-      body: String
+      body: String,
+      skipDate: String?
     ) {
       val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
       prefs.edit()
@@ -107,6 +111,7 @@ class ReconcileReminderWorker(
         .putInt(KEY_MINUTE, minute.coerceIn(0, 59))
         .putString(KEY_TITLE, title.ifBlank { DEFAULT_TITLE })
         .putString(KEY_BODY, body.ifBlank { DEFAULT_BODY })
+        .putString(KEY_SKIP_DATE, skipDate)
         .apply()
 
       if (!enabled) {
@@ -126,6 +131,10 @@ class ReconcileReminderWorker(
         if (timeInMillis <= now.timeInMillis) {
           add(Calendar.DAY_OF_YEAR, 1)
         }
+      }
+      val skipDate = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_SKIP_DATE, null)
+      if (skipDate == SimpleDateFormat("yyyy-MM-dd", Locale.US).format(target.time)) {
+        target.add(Calendar.DAY_OF_YEAR, 1)
       }
       val delayMs = (target.timeInMillis - now.timeInMillis).coerceAtLeast(1000L)
       val req = OneTimeWorkRequestBuilder<ReconcileReminderWorker>()

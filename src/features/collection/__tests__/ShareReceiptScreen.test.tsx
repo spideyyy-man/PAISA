@@ -144,6 +144,32 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     await u.unmount();
   });
 
+  it('keeps the account suffix, and says so when no transaction could be created', async () => {
+    const { v, nav } = await mountVault();
+    for (const [name, last4] of [['A', '1111'], ['B', '2222']] as const) {
+      await v.accounts.create({ name, kind: 'savings', last4, openingBalance: 100000, openingBalanceDate: '2026-11-01' });
+    }
+    const share = (text: string): NativeSharePayload => ({ kind: 'text', mimeType: 'text/plain', text, fileUri: null, fileSizeBytes: 90, receivedAt: Date.now() });
+    const get = jest.spyOn(paisaAndroid, 'getPendingShare').mockResolvedValue(share('Paid ₹80 to Shop\n15 Nov 2026\nA/c XX2222\nCompleted'));
+    jest.spyOn(paisaAndroid, 'clearPendingShare').mockResolvedValue();
+    const route = { key: 'ShareReceipt', name: 'ShareReceipt' } as never;
+
+    const first = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={route} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Save receipt' }));
+    await waitFor(async () => {
+      const accounts = await v.ctx.repos.accounts.list();
+      const tx = (await v.ingestion.listUnclassified())[0];
+      expect(accounts.find((a) => a.id === tx?.entries[0]?.accountId)?.name).toBe('B');
+    });
+    await first.unmount();
+
+    get.mockResolvedValue(share('Paid ₹90 to Cafe\n15 Nov 2026\nCompleted'));
+    const second = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={route} />);
+    await fireEvent.press(await screen.findByRole('button', { name: 'Save receipt' }));
+    expect(await screen.findByText(/Saved to Review Centre\. No transaction yet/)).toBeTruthy();
+    await second.unmount();
+  });
+
   it('surfaces danger/warning banner for failed/pending receipts and preserves non-completed status without altering confirmed balance', async () => {
     const { v, nav } = await mountVault();
     const acc = await v.accounts.create({

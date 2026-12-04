@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { isLocalDate, toLocalDate, type EpochMs, type LocalDate } from '../../domain/dates/localDate';
 import { invariant, notFound, type AppError } from '../../domain/errors';
 import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
-import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe } from '../../domain/matching/matchScore';
+import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe, type MatchScore } from '../../domain/matching/matchScore';
 import { subtractPaise, type Paise } from '../../domain/money/paise';
 import {
   isUnclassified,
@@ -12,10 +12,12 @@ import {
   type TxStatus,
 } from '../../domain/transactions/transaction';
 import {
+  NOTIFICATION_PARSER_VERSION,
   parseBankSmsObservation,
   parseNotificationObservation,
+  SMS_PARSER_VERSION,
 } from '../../domain/connectivity/observationParsers';
-import { parseReceiptText } from '../../domain/connectivity/receiptParser';
+import { parseReceiptText, RECEIPT_PARSER_VERSION } from '../../domain/connectivity/receiptParser';
 import { findPaymentAppByName, findPaymentAppByPackage } from '../../domain/connectivity/bankRegistry';
 import { sha256Hex } from '../../shared/sha256';
 import { err, ok, type Result } from '../../shared/result';
@@ -48,8 +50,12 @@ export type ObservationInput = {
     balancePaise?: Paise | null;
     balanceType?: 'available' | 'ledger' | null;
     availableCreditPaise?: Paise | null;
+    accountHintLast4?: string | null;
   };
 };
+
+/** Same reference and amount, compatible direction (or a reversal of the original). */
+const sameEvent = (s: MatchScore | null, isReversal: boolean) => Boolean(s?.signals.includes('reference') && (isReversal || s.signals.includes('direction')));
 
 export type IngestionOutcome =
   | { kind: 'duplicate_ignored'; evidenceId: string | null }
@@ -67,6 +73,24 @@ export type IngestionOutcome =
  */
 export function ingestionUseCases(ctx: VaultContext) {
   const { repos, uow, clock, ids, events } = ctx;
+
+  /** Applies a later observation's status to the transaction it was linked to; stale regressions are ignored. */
+  async function applyObservedStatus(r: VaultRepositories, tx: Transaction, observed: TxStatus, source: Evidence['source'], now: EpochMs): Promise<boolean> {
+    const resolution = resolveObservedStatus(tx.status, observed);
+    if (!resolution.changed) return false;
+    await r.transactions.setStatus(tx.id, resolution.nextStatus, now);
+    await r.audit.record({
+      id: ids.uuid(),
+      entityType: 'transaction',
+      entityId: tx.id,
+      action: 'status_change',
+      before: { status: tx.status },
+      after: { status: resolution.nextStatus },
+      reason: `evidence:${source}`,
+      at: now,
+    });
+    return true;
+  }
 
   async function ensurePaymentSource(
     r: VaultRepositories,
@@ -151,7 +175,7 @@ export function ingestionUseCases(ctx: VaultContext) {
           direction: input.structured.direction,
           status: input.structured.status,
           reference: normalizeReference(input.structured.reference),
-          accountHintLast4: null,
+          accountHintLast4: input.structured.accountHintLast4 ?? null,
           vpaHint: null,
           merchant: input.structured.merchant ?? null,
           balancePaise: input.structured.balancePaise ?? null,
@@ -184,6 +208,15 @@ export function ingestionUseCases(ctx: VaultContext) {
               };
             })()
           : parseBankSmsObservation({ sender: input.sender, body: input.rawText });
+
+    const parserVersion =
+      input.source === 'share_intent'
+        ? RECEIPT_PARSER_VERSION
+        : input.structured
+          ? (input.parserVersion ?? 'provider')
+          : input.source === 'notification'
+            ? NOTIFICATION_PARSER_VERSION
+            : SMS_PARSER_VERSION;
 
     const dedupeBase = [
       input.source,
@@ -242,6 +275,8 @@ export function ingestionUseCases(ctx: VaultContext) {
         balance: parsed.balancePaise,
         balanceType: parsed.balanceType,
         parseConfidence: parsed.confidence,
+        parserVersion,
+        parseError: parsed.parseError,
         accountId: resolvedAccountId,
         state: 'needs_review',
         transactionId: null,
@@ -261,6 +296,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         reference: parsed.reference,
         accountId: resolvedAccountId,
         merchant: parsed.merchant,
+        isReversal: parsed.status === 'reversed',
       };
 
       const pool = resolvedAccountId
@@ -283,7 +319,9 @@ export function ingestionUseCases(ctx: VaultContext) {
           reference: t.reference,
           accountIds: t.entries.map((e) => e.accountId),
           description: t.description,
-          hasEvidenceFromSameSource: evs.some((e) => e.source === input.source),
+          // Apps repeat and re-share one payment, so a repeated source only blocks auto-linking for provider feeds
+          // (where two rows with one reference can be two postings).
+          hasEvidenceFromSameSource: input.source === 'account_aggregator' && evs.some((e) => e.source === input.source),
           entriesAccountIds: t.entries.map((e) => e.accountId),
         });
       }
@@ -302,7 +340,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         }
       } else if (parsed.reference) {
         const exactCrossSource = candidatesWithSource.filter(
-          (c) => c.reference === parsed.reference && !c.hasEvidenceFromSameSource,
+          (c) => !c.hasEvidenceFromSameSource && sameEvent(scoreMatch(probe, c), parsed.status === 'reversed'),
         );
         if (exactCrossSource.length === 1) {
           matchedTxId = exactCrossSource[0]!.id;
@@ -318,21 +356,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         );
         let statusUpdated = false;
         if (existingTx && parsed.status) {
-          const resolution = resolveObservedStatus(existingTx.status, parsed.status);
-          if (resolution.changed) {
-            await r.transactions.setStatus(existingTx.id, resolution.nextStatus, now);
-            await r.audit.record({
-              id: ids.uuid(),
-              entityType: 'transaction',
-              entityId: existingTx.id,
-              action: 'status_change',
-              before: { status: existingTx.status },
-              after: { status: resolution.nextStatus },
-              reason: `evidence:${input.source}`,
-              at: now,
-            });
-            statusUpdated = true;
-          }
+          statusUpdated = await applyObservedStatus(r, existingTx, parsed.status, input.source, now);
         }
         // Learn payment_source -> account mapping automatically when reliable evidence links them
         if (paymentSource && resolvedAcc) {
@@ -374,15 +398,10 @@ export function ingestionUseCases(ctx: VaultContext) {
       }
 
       const txId = ids.uuid();
-      const resolvedStatus: TxStatus = input.structured
-        ? input.structured.status
-        : parsed.status === 'unknown'
-          ? 'completed'
-          : parsed.status;
       const tx: Transaction = {
         id: txId,
         type: txType,
-        status: resolvedStatus,
+        status: parsed.status,
         amount: parsed.amountPaise,
         occurredAt,
         tzOffsetMin: tz,
@@ -463,6 +482,22 @@ export function ingestionUseCases(ctx: VaultContext) {
       const now = clock.now();
       const tz = clock.tzOffsetMin();
       const localDate = ev.localDate ?? toLocalDate(now, tz);
+      // Another source of this same payment may already have been posted: link to it instead of posting twice.
+      if (ev.reference) {
+        const probe: EvidenceProbe = { amount: ev.amount, direction: ev.direction, localDate, reference: ev.reference, accountId: account.id, merchant: ev.merchant };
+        const same = (await r.imports.matchPool({ accountId: account.id, amount: ev.amount, localDate })).find((t) =>
+          sameEvent(scoreMatch(probe, { ...t, accountIds: t.entries.map((e) => e.accountId) }), ev.parsedStatus === 'reversed'),
+        );
+        if (same) {
+          await r.imports.updateEvidenceAccount(ev.id, account.id, now);
+          await r.imports.setEvidenceState(ev.id, { state: 'linked', transactionId: same.id, linkMethod: 'user_confirmed' }, now);
+          await r.imports.decideCandidates(ev.id, same.id, now);
+          if (ev.parsedStatus) await applyObservedStatus(r, same, ev.parsedStatus, ev.source, now);
+          const linked = await r.transactions.findById(same.id);
+          return linked ? ok(linked) : err(notFound('transaction'));
+        }
+      }
+
       const txType = ev.direction === 'credit' ? 'unclassified_incoming' : 'unclassified_outgoing';
       const built = buildLedgerEntries({ type: txType, amount: ev.amount, account });
       if (!built.ok) return built;
@@ -471,7 +506,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       const tx: Transaction = {
         id: txId,
         type: txType,
-        status: ev.parsedStatus && ev.parsedStatus !== 'unknown' ? ev.parsedStatus : 'completed',
+        status: ev.parsedStatus ?? 'unknown',
         amount: ev.amount,
         occurredAt: ev.occurredAt ?? noonOf(localDate, tz),
         tzOffsetMin: tz,

@@ -29,7 +29,7 @@ type NativeModuleShape = {
   getPendingShare(): Promise<NativeSharePayload | null>;
   clearPendingShare(): Promise<void>;
   recognizeTextFromImage(uri: string): Promise<string>;
-  scheduleDailyReminder(hour: number, minute: number, enabled: boolean, title: string, body: string): Promise<boolean>;
+  scheduleDailyReminder(hour: number, minute: number, enabled: boolean, title: string, body: string, skipDate: string | null): Promise<boolean>;
   cancelDailyReminder(): Promise<void>;
   areNotificationsEnabled(): Promise<boolean>;
 };
@@ -54,8 +54,9 @@ export const paisaAndroid = {
     if (native) await native.clearPendingShare();
   },
   recognizeTextFromImage: async (uri: string): Promise<string> => (native ? native.recognizeTextFromImage(uri) : ''),
-  scheduleDailyReminder: async (hour: number, minute: number, enabled: boolean, title: string, body: string): Promise<boolean> =>
-    native ? native.scheduleDailyReminder(hour, minute, enabled, title, body) : false,
+  /** `skipDate` (YYYY-MM-DD) suppresses that one day; the daily schedule stays alive. */
+  scheduleDailyReminder: async (hour: number, minute: number, enabled: boolean, title: string, body: string, skipDate: string | null): Promise<boolean> =>
+    native ? native.scheduleDailyReminder(hour, minute, enabled, title, body, skipDate) : false,
   cancelDailyReminder: async (): Promise<void> => {
     if (native) await native.cancelDailyReminder();
   },
