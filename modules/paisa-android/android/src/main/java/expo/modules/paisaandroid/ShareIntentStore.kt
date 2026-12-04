@@ -4,61 +4,117 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
 
+/**
+ * The one pending share, kept on disk so it survives process death.
+ * Metadata and shared text are sealed with the Keystore key; the image copy is in app-private storage.
+ */
 object ShareIntentStore {
   private const val MAX_FILE_BYTES = 10L * 1024L * 1024L // 10 MB
-
-  @Volatile
-  private var pending: Map<String, Any?>? = null
+  private const val PENDING_FILE = "paisa_pending_share.enc"
+  private const val IMAGE_PREFIX = "paisa_shared_receipt_"
+  private const val GCM_IV_BYTES = 12
 
   fun handleIntent(context: Context, intent: Intent?) {
     if (intent == null) return
-    val action = intent.action ?: return
+    // Reopening from Recents replays the original intent; that share was already handled.
+    if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+    if (intent.action != Intent.ACTION_SEND) return
     val type = intent.type ?: return
-    if (action != Intent.ACTION_SEND) return
 
     if (type == "text/plain") {
       val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
-      if (!sharedText.isNullOrEmpty()) {
-        pending = mapOf(
-          "kind" to "text",
-          "mimeType" to type,
-          "text" to sharedText.take(10000),
-          "fileUri" to null,
-          "fileSizeBytes" to sharedText.toByteArray(Charsets.UTF_8).size.toDouble(),
-          "receivedAt" to System.currentTimeMillis().toDouble()
-        )
-      }
+      if (sharedText.isNullOrEmpty()) return
+      val size = sharedText.toByteArray(Charsets.UTF_8).size.toLong()
+      save(context, type, "text", sharedText.take(10000), null, size)
       return
     }
 
     if (type.startsWith("image/")) {
       @Suppress("DEPRECATION")
-      val uri: Uri? = intent.getParcelableExtra(Intent.EXTRA_STREAM)
-      if (uri == null) return
+      val uri: Uri = intent.getParcelableExtra(Intent.EXTRA_STREAM) ?: return
       val size = queryFileSize(context, uri)
       if (size != null && size > MAX_FILE_BYTES) {
-        pending = mapOf(
-          "kind" to "image",
-          "mimeType" to type,
-          "text" to null,
-          "fileUri" to null,
-          "fileSizeBytes" to size.toDouble(),
-          "receivedAt" to System.currentTimeMillis().toDouble()
-        )
+        save(context, type, "image", null, null, size)
         return
       }
-      val copied = copyToCache(context, uri) ?: return
-      pending = mapOf(
-        "kind" to "image",
-        "mimeType" to type,
-        "text" to null,
-        "fileUri" to Uri.fromFile(copied).toString(),
-        "fileSizeBytes" to copied.length().toDouble(),
-        "receivedAt" to System.currentTimeMillis().toDouble()
-      )
+      val copied = copyToPrivate(context, uri) ?: return
+      save(context, type, "image", null, copied, copied.length())
     }
+  }
+
+  private fun save(context: Context, mimeType: String, kind: String, text: String?, image: File?, size: Long) {
+    try {
+      val plain = ByteArrayOutputStream().also { bytes ->
+        DataOutputStream(bytes).use { out ->
+          out.writeUTF(kind)
+          out.writeUTF(mimeType)
+          out.writeUTF(text ?: "")
+          out.writeUTF(image?.name ?: "")
+          out.writeLong(size)
+          out.writeLong(System.currentTimeMillis())
+        }
+      }.toByteArray()
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, NotificationSpool.getOrCreateKeystoreKey())
+      val sealed = cipher.iv + cipher.doFinal(plain)
+      val tmp = File(context.filesDir, "$PENDING_FILE.tmp")
+      tmp.writeBytes(sealed)
+      check(tmp.renameTo(File(context.filesDir, PENDING_FILE)))
+      deleteImagesExcept(context, image?.name)
+    } catch (e: Exception) {
+      android.util.Log.e("PaisaShare", "Could not keep the shared receipt: ${e.javaClass.simpleName}")
+      image?.delete()
+    }
+  }
+
+  fun get(context: Context): Map<String, Any?>? {
+    val file = File(context.filesDir, PENDING_FILE)
+    if (!file.exists()) return null
+    return try {
+      val sealed = file.readBytes()
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(
+        Cipher.DECRYPT_MODE,
+        NotificationSpool.getOrCreateKeystoreKey(),
+        GCMParameterSpec(128, sealed, 0, GCM_IV_BYTES)
+      )
+      val plain = cipher.doFinal(sealed, GCM_IV_BYTES, sealed.size - GCM_IV_BYTES)
+      DataInputStream(ByteArrayInputStream(plain)).use { input ->
+        val kind = input.readUTF()
+        val mimeType = input.readUTF()
+        val text = input.readUTF().ifEmpty { null }
+        val image = input.readUTF().ifEmpty { null }?.let { File(context.filesDir, it) }
+        mapOf(
+          "kind" to kind,
+          "mimeType" to mimeType,
+          "text" to text,
+          "fileUri" to image?.takeIf { it.exists() }?.let { Uri.fromFile(it).toString() },
+          "fileSizeBytes" to input.readLong().toDouble(),
+          "receivedAt" to input.readLong().toDouble()
+        )
+      }
+    } catch (e: Exception) {
+      android.util.Log.e("PaisaShare", "Discarding unreadable pending share: ${e.javaClass.simpleName}")
+      clear(context)
+      null
+    }
+  }
+
+  fun clear(context: Context) {
+    File(context.filesDir, PENDING_FILE).delete()
+    deleteImagesExcept(context, null)
+  }
+
+  private fun deleteImagesExcept(context: Context, keep: String?) {
+    context.filesDir.listFiles { f -> f.name.startsWith(IMAGE_PREFIX) && f.name != keep }?.forEach { it.delete() }
   }
 
   private fun queryFileSize(context: Context, uri: Uri): Long? {
@@ -74,9 +130,9 @@ object ShareIntentStore {
     }
   }
 
-  private fun copyToCache(context: Context, uri: Uri): File? {
+  private fun copyToPrivate(context: Context, uri: Uri): File? {
+    val out = File(context.filesDir, "$IMAGE_PREFIX${System.currentTimeMillis()}.img")
     return try {
-      val out = File(context.cacheDir, "paisa_shared_receipt_${System.currentTimeMillis()}.img")
       context.contentResolver.openInputStream(uri)?.use { input ->
         out.outputStream().use { output ->
           val buf = ByteArray(8192)
@@ -95,23 +151,8 @@ object ShareIntentStore {
       } ?: return null
       out
     } catch (_: Exception) {
+      out.delete()
       null
-    }
-  }
-
-  fun get(): Map<String, Any?>? = pending
-
-  fun clear(context: Context) {
-    val fileUri = pending?.get("fileUri") as? String
-    if (fileUri != null) {
-      try {
-        Uri.parse(fileUri).path?.let { File(it).delete() }
-      } catch (_: Exception) {}
-    }
-    pending = null
-    // Clean up any stale cached receipts older than 1 hour
-    context.cacheDir.listFiles { f -> f.name.startsWith("paisa_shared_receipt_") }?.forEach { f ->
-      if (System.currentTimeMillis() - f.lastModified() > 3600_000L) f.delete()
     }
   }
 }

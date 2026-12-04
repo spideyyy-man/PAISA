@@ -3,6 +3,9 @@ import { normalizeReference, type TxStatus } from '../transactions/transaction';
 import type { BankBalanceType } from '../accounts/account';
 import { findPaymentAppByPackage, type KnownPaymentApp } from './bankRegistry';
 
+export const NOTIFICATION_PARSER_VERSION = 'notification-2';
+export const SMS_PARSER_VERSION = 'sms-2';
+
 export type ParsedObservation = {
   amountPaise: Paise | null;
   currency: 'INR';
@@ -101,9 +104,13 @@ function extractAmount(text: string): Paise | null {
 
 function extractDirection(text: string): 'debit' | 'credit' | null {
   const cleaned = stripPromoClauses(text).toLowerCase();
-  if (/\b(reversed|reversal|refunded|refund|credited|received|deposited|cashback)\b/.test(cleaned)) return 'credit';
-  if (/\b(debited|paid|sent|spent|withdrawn|deducted|charged|purchase|transferred(?:\s+to)?)\b/.test(cleaned)) return 'debit';
-  return null;
+  // The first verb wins: bank alerts read "Acct XX1 debited for Rs 99; MERCHANT credited".
+  const credit = cleaned.search(/\b(reversed|reversal|refunded|refund|credited|received|deposited|cashback)\b/);
+  const debit = cleaned.search(/\b(debited|paid|sent|spent|withdrawn|deducted|charged|purchase|transferred(?:\s+to)?)\b/);
+  if (credit === -1 && debit === -1) return null;
+  if (debit === -1) return 'credit';
+  if (credit === -1) return 'debit';
+  return credit < debit ? 'credit' : 'debit';
 }
 
 function extractStatus(text: string): TxStatus {

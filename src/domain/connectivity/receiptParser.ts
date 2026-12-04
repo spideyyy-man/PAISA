@@ -2,7 +2,7 @@ import { isLocalDate, type LocalDate } from '../dates/localDate';
 import { parsePaise, type Paise } from '../money/paise';
 import { normalizeReference, type TxStatus } from '../transactions/transaction';
 
-export const RECEIPT_PARSER_VERSION = 'receipt-1';
+export const RECEIPT_PARSER_VERSION = 'receipt-2';
 export const MAX_SHARE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const ALLOWED_SHARE_MIME_TYPES = [
@@ -78,13 +78,17 @@ const SUB_FEE_ANCHOR_RE =
 
 const LAST4_RE = /(?:a\/c|acct|account|bank|xx|\*\*|x+)\s*[x*\-\s]*(\d{4})\b/i;
 const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
-const DMY_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/;
+// Two-digit years must not be followed by ':' so that "15 Nov 10:30" is not read as 2010.
+const DMY_DATE_RE = /\b(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2})(?![\d:])/;
 
 const MONTHS: Record<string, string> = {
   jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
   jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
 };
-const TEXT_DATE_RE = /\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,]+(\d{4})\b/i;
+const TEXT_DATE_RE = /\b(\d{1,2})(?:st|nd|rd|th)?[\s-]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,'-]+(\d{4}|\d{2})(?![\d:])/i;
+const MONTH_FIRST_DATE_RE = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i;
+
+const fullYear = (y: string) => (y.length === 2 ? `20${y}` : y);
 
 function maskKeepNewlines(input: string, re: RegExp): string {
   return input.replace(re, (m) => m.replace(/[^\r\n]/g, ' '));
@@ -115,13 +119,19 @@ function extractDate(text: string): LocalDate | null {
   if (txt?.[1] && txt[2] && txt[3]) {
     const d = txt[1].padStart(2, '0');
     const m = MONTHS[txt[2].toLowerCase()];
-    const candidate = `${txt[3]}-${m}-${d}`;
+    const candidate = `${fullYear(txt[3])}-${m}-${d}`;
+    if (isLocalDate(candidate)) return candidate;
+  }
+
+  const monthFirst = MONTH_FIRST_DATE_RE.exec(text);
+  if (monthFirst?.[1] && monthFirst[2] && monthFirst[3]) {
+    const candidate = `${monthFirst[3]}-${MONTHS[monthFirst[1].toLowerCase()]}-${monthFirst[2].padStart(2, '0')}`;
     if (isLocalDate(candidate)) return candidate;
   }
 
   const dmy = DMY_DATE_RE.exec(text);
-  if (dmy?.[1] && dmy[2] && dmy[3]) {
-    const candidate = `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  if (dmy?.[1] && dmy[3] && dmy[4]) {
+    const candidate = `${fullYear(dmy[4])}-${dmy[3].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
     if (isLocalDate(candidate)) return candidate;
   }
   return null;

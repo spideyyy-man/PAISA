@@ -50,6 +50,10 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   const [parsedStatus, setParsedStatus] = useState<TxStatus>('unknown');
   const [ambiguousAmount, setAmbiguousAmount] = useState(false);
   const [confidence, setConfidence] = useState(0);
+  const [accountHint, setAccountHint] = useState<string | null>(null);
+  const [appName, setAppName] = useState<string | null>(null);
+  /** Set once the evidence is stored but the user needs to know the result differs from what they asked. */
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -86,6 +90,8 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         setParsedStatus(parsed.status);
         setAmbiguousAmount(parsed.ambiguousAmount);
         setConfidence(parsed.confidence);
+        setAccountHint(parsed.accountHintLast4);
+        setAppName(parsed.paymentAppName);
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : 'Could not read the shared receipt.');
       } finally {
@@ -117,7 +123,9 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
       rawText: rawText || `${direction === 'debit' ? 'Paid' : 'Received'} ${formatPaise(amt.value)} ${merchant} ${reference}`.trim(),
       localDate: receiptDate,
       accountId: accountId || null,
+      paymentAppName: appName,
       structured: {
+        accountHintLast4: accountHint,
         amountPaise: amt.value,
         direction,
         status: saveStatus,
@@ -130,16 +138,33 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
       setError(res.error.message);
       return;
     }
-    if (classifyNow && categoryId && res.value.kind === 'created_unclassified') {
-      await services.ingestion.classifyTransaction({
-        transactionId: res.value.transactionId,
-        targetType: direction === 'credit' ? 'income' : 'expense',
-        categoryId,
-      });
+    const outcome = res.value;
+    const wantsCategory = classifyNow && Boolean(categoryId);
+    let notice: string | null = null;
+    if (outcome.kind === 'created_unclassified' || outcome.kind === 'matched_existing') {
+      if (wantsCategory) {
+        const classified = await services.ingestion.classifyTransaction({
+          transactionId: outcome.transactionId,
+          targetType: direction === 'credit' ? 'income' : 'expense',
+          categoryId,
+        });
+        if (!classified.ok) notice = `Saved, but the category was not applied: ${classified.error.message}`;
+      }
+    } else if (outcome.kind === 'duplicate_ignored') {
+      notice = 'This receipt was already saved. Nothing new was added.';
+    } else {
+      const why =
+        outcome.kind === 'needs_review_candidates'
+          ? 'it looks like a transaction you already have'
+          : outcome.kind === 'parse_failed_needs_review'
+            ? 'some details could not be read'
+            : 'the account is not known';
+      notice = `Saved to Review Centre. No transaction yet because ${why}.${wantsCategory ? ' Your category was not applied.' : ''}`;
     }
     await paisaAndroid.clearPendingShare();
     setBusy(false);
-    navigation.goBack();
+    if (notice) setSavedNotice(notice);
+    else navigation.goBack();
   };
 
   const handleDiscard = async () => {
@@ -148,6 +173,15 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   };
 
   if (loading || accState.status === 'loading') return <Screen><SkeletonRows count={5} /></Screen>;
+  if (savedNotice) {
+    return (
+      <Screen footer={<Button label="Done" icon="check" onPress={navigation.goBack} />}>
+        <ScreenHeader title="Shared receipt" onBack={navigation.goBack} />
+        <Banner tone="warning" icon="info" text={savedNotice} />
+        <Button label="Open Review Centre" variant="secondary" onPress={() => navigation.replace('Review')} />
+      </Screen>
+    );
+  }
   if (error && !payload) {
     return (
       <Screen>
@@ -188,7 +222,8 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         </View>
       }
     >
-      <ScreenHeader title="Shared receipt" onBack={() => void handleDiscard()} />
+      {/* Back keeps the pending receipt; only the Discard button removes it. */}
+      <ScreenHeader title="Shared receipt" onBack={navigation.goBack} />
       <Banner tone={bannerProps.tone} icon={bannerProps.icon} text={bannerProps.text} />
       <Card style={{ gap: space.md }}>
         <SelectField

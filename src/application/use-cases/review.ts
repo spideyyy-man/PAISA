@@ -72,7 +72,7 @@ export function reviewUseCases(ctx: VaultContext) {
         const now = clock.now();
         const tz = clock.tzOffsetMin();
         const tx: Transaction = {
-          id: ids.uuid(), type, status: 'completed', amount: e.amount, occurredAt: noonOf(e.localDate, tz), tzOffsetMin: tz, localDate: e.localDate,
+          id: ids.uuid(), type, status: e.parsedStatus ?? 'completed', amount: e.amount, occurredAt: noonOf(e.localDate, tz), tzOffsetMin: tz, localDate: e.localDate,
           description: v.description || e.merchant || 'Statement entry', categoryId: cat.id, notes: null, reference: e.reference, refundOfId: null, parentId: null,
           adjustmentReason: null, source: e.source, importBatchId: e.importBatchId, needsReview: false, deletedAt: null, deletedReason: null, createdAt: now, updatedAt: now,
         };

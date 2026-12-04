@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -190,6 +191,21 @@ class NotificationSpoolStore(
     }
   }
 
+  /** Write-then-rename, so a crash mid-write cannot truncate events already queued. */
+  private fun replaceSpoolUnlocked(lines: List<String>) {
+    val target = File(dir, ENCRYPTED_SPOOL_FILE)
+    val tmp = File(dir, "$ENCRYPTED_SPOOL_FILE.tmp")
+    FileOutputStream(tmp).use { out ->
+      out.write((lines.joinToString("\n") + "\n").toByteArray(Charsets.UTF_8))
+      out.fd.sync()
+    }
+    if (!tmp.renameTo(target)) {
+      // Windows (JVM tests) will not rename over an existing file; Android does so atomically above.
+      target.delete()
+      check(tmp.renameTo(target)) { "Could not replace the notification spool" }
+    }
+  }
+
   fun getOwnerUserId(): String? = synchronized(lock) {
     purgeLegacyPlaintextUnlocked()
     readOwnerUnlocked()
@@ -244,7 +260,7 @@ class NotificationSpoolStore(
       val lines = (existing.map { it.first } + sealedLine).let { all ->
         if (all.size > MAX_SPOOL_LINES) all.takeLast(MAX_SPOOL_LINES) else all
       }
-      File(dir, ENCRYPTED_SPOOL_FILE).writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+      replaceSpoolUnlocked(lines)
       return true
     }
   }
@@ -273,7 +289,7 @@ class NotificationSpoolStore(
       if (kept.isEmpty()) {
         file.delete()
       } else {
-        file.writeText(kept.joinToString("\n") + "\n", Charsets.UTF_8)
+        replaceSpoolUnlocked(kept)
       }
     }
   }
@@ -327,7 +343,7 @@ object NotificationSpool {
     return digest.joinToString("") { "%02x".format(it) }.take(32)
   }
 
-  private fun getOrCreateKeystoreKey(): SecretKey {
+  internal fun getOrCreateKeystoreKey(): SecretKey {
     val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
     val existing = (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
     if (existing != null) return existing

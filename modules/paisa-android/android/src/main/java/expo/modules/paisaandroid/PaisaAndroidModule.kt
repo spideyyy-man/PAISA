@@ -50,7 +50,8 @@ class PaisaAndroidModule : Module() {
     }
 
     AsyncFunction("getPendingShare") {
-      ShareIntentStore.get()
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      ShareIntentStore.get(ctx)
     }
 
     AsyncFunction("clearPendingShare") {
@@ -75,9 +76,9 @@ class PaisaAndroidModule : Module() {
       }
     }
 
-    AsyncFunction("scheduleDailyReminder") { hour: Int, minute: Int, enabled: Boolean, title: String, body: String ->
+    AsyncFunction("scheduleDailyReminder") { hour: Int, minute: Int, enabled: Boolean, title: String, body: String, skipDate: String? ->
       val ctx = appContext.reactContext ?: return@AsyncFunction false
-      ReconcileReminderWorker.configureAndSchedule(ctx, hour, minute, enabled, title, body)
+      ReconcileReminderWorker.configureAndSchedule(ctx, hour, minute, enabled, title, body, skipDate)
       true
     }
 

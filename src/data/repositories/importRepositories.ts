@@ -111,13 +111,14 @@ export class SqlImportRepository implements ImportRepository {
       `INSERT INTO transaction_evidence (id, source, dedupe_key, external_event_id, payment_source_id, import_batch_id, row_number, raw_text, sender,
          received_at, parsed_occurred_at, parsed_local_date, parsed_amount_paise, parsed_currency, parsed_direction, parsed_status,
          parsed_reference, parsed_account_hint, parsed_merchant, parsed_balance_paise, parsed_balance_type, parse_confidence,
-         resolved_account_id, state, transaction_id, link_method, resolved_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         resolved_account_id, state, transaction_id, link_method, resolved_at, created_at, updated_at, parser_version, parse_error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         e.id, e.source, e.dedupeKey, e.externalEventId ?? null, e.paymentSourceId ?? null, e.importBatchId, e.rowNumber, e.rawText, e.sender ?? null,
         e.receivedAt, e.occurredAt ?? null, e.localDate, e.amount, e.direction, e.parsedStatus ?? null,
         e.reference, e.accountHint ?? null, e.merchant, e.balance, e.balanceType ?? null, e.parseConfidence ?? 100,
         e.accountId, e.state, e.transactionId, e.linkMethod, e.transactionId || e.state === 'ignored' ? now : null, now, now,
+        e.parserVersion ?? '1', e.parseError ?? null,
       ],
     );
   }

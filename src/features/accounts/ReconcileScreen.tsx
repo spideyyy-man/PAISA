@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { formatLocalDate, type LocalDate } from '../../domain/dates/localDate';
+import { formatLocalDate, toLocalDate, type LocalDate } from '../../domain/dates/localDate';
 import type { AppError } from '../../domain/errors';
 import { formatPaise, parsePaise } from '../../domain/money/paise';
 import type { ReconciliationView } from '../../application/use-cases/reconciliation';
@@ -36,7 +36,14 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
       const openDiffs = await services.reconciliation.openDifferences();
       const targetId = accountId ?? (accountsRes.ok ? accountsRes.value.accounts[0]?.id ?? null : null);
       const historyRes = targetId ? await services.reconciliation.history(targetId) : null;
-      return { accountsRes, openDiffs, history: historyRes?.ok ? historyRes.value.records : [] };
+      const [counts, unclassified] = await Promise.all([services.catalog.reviewCounts(), services.ingestion.listUnclassified(200)]);
+      return {
+        accountsRes,
+        openDiffs,
+        history: historyRes?.ok ? historyRes.value.records : [],
+        unmatched: counts.unmatchedEvidence + counts.openDuplicates,
+        unclassified: unclassified.filter((t) => t.entries.some((e) => e.accountId === targetId)).length,
+      };
     },
     ['accounts', 'transactions'],
     [accountId],
@@ -59,6 +66,8 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
     });
   }, [balanceText, balanceType, note, resolvedAccountId, services.reconciliation, statementDate]);
 
+  const lastReconciled = state.status === 'ready' ? state.data.history.find((h) => h.status !== 'difference_open') : undefined;
+
   const checkSub = useSubmit(
     checkAction,
     (rec) => {
@@ -66,6 +75,8 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
       setBalanceText('');
       setNote('');
       refetch();
+      // A matched account no longer needs today's reminder.
+      void services.reminders.syncSchedule();
     },
     100,
   );
@@ -154,10 +165,22 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
         ) : null}
         {selectedAccount && selectedAccount.bankBalance !== null ? (
           <View style={styles.diffRow}>
-            <Text style={type.caption}>Reported ({selectedAccount.bankBalanceType ?? 'available'} · {selectedAccount.bankBalanceSource ?? 'observed'})</Text>
+            <Text style={[type.caption, { flex: 1 }]}>
+              Reported {selectedAccount.bankBalanceType ?? 'available'} balance ·{' '}
+              {selectedAccount.bankBalanceSource === 'user_entered' ? 'entered by you, not verified' : `from ${selectedAccount.bankBalanceSource ?? 'an observation'}`}
+              {selectedAccount.bankBalanceAt ? ` · as of ${formatLocalDate(toLocalDate(selectedAccount.bankBalanceAt, -new Date().getTimezoneOffset()))}` : ''}
+            </Text>
             <Text style={type.captionMedium}>{formatPaise(selectedAccount.bankBalance)}</Text>
           </View>
         ) : null}
+        <Text style={type.caption}>
+          {lastReconciled ? `Last reconciled ${formatLocalDate(lastReconciled.statementDate)} at ${formatPaise(lastReconciled.displayStatement)}` : 'Not reconciled yet'}
+        </Text>
+        <Text style={type.caption}>{state.data.unclassified} unclassified on this account</Text>
+        {state.data.unmatched > 0 ? (
+          <Button label={`Review ${state.data.unmatched} unmatched items`} variant="ghost" onPress={() => navigation.navigate('Review')} />
+        ) : null}
+        <Button label="Add a missing transaction" variant="ghost" onPress={() => navigation.navigate('AddTransaction', { accountId: resolvedAccountId ?? undefined })} />
         <SelectField
           label="Balance type (manual entry is never marked bank-verified)"
           value={balanceType}
@@ -224,7 +247,7 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
                 />
               </View>
               <Button
-                label="Find missing transactions"
+                label="Check or correct transactions"
                 variant="ghost"
                 onPress={() => navigation.navigate('MainTabs', { screen: 'Transactions', params: { filters: { accountIds: [d.accountId], label: d.accountName }, nonce: nextNonce() } })}
               />
@@ -243,13 +266,14 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
                 icon={h.status === 'matched' ? 'circle-check' : 'scale'}
                 title={formatLocalDate(h.statementDate)}
                 detail={
-                  h.status === 'matched'
+                  (h.source === 'manual' ? 'Entered by you · ' : '') +
+                  (h.status === 'matched'
                     ? 'Matched'
                     : h.status === 'resolved_with_adjustment'
                       ? 'Resolved with adjustment'
                       : h.status === 'difference_accepted'
                         ? `Accepted · ${h.note ?? ''}`
-                        : 'Difference open'
+                        : 'Difference open')
                 }
                 right={<MoneyText value={h.displayStatement} />}
               />

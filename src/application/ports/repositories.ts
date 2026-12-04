@@ -199,6 +199,8 @@ export type Evidence = {
   balance: Paise | null;
   balanceType?: BankBalanceType | null;
   parseConfidence?: number | null;
+  parserVersion?: string;
+  parseError?: string | null;
   accountId: string | null;
   state: EvidenceState;
   transactionId: string | null;
