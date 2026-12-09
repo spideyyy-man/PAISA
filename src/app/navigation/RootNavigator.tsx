@@ -23,6 +23,7 @@ import { PaymentSourcesScreen } from '../../features/accounts/PaymentSourcesScre
 import { HomeScreen } from '../../features/home/HomeScreen';
 import { TransactionsScreen } from '../../features/transactions/TransactionsScreen';
 import { TransactionDetailsScreen } from '../../features/transactions/TransactionDetailsScreen';
+import { ClassifyQueueScreen } from '../../features/transactions/ClassifyQueueScreen';
 import { AddTransactionScreen } from '../../features/add-transaction/AddTransactionScreen';
 import { AccountsScreen } from '../../features/accounts/AccountsScreen';
 import { AccountDetailsScreen } from '../../features/accounts/AccountDetailsScreen';
@@ -120,6 +121,7 @@ export function RootNavigator() {
                 <App.Screen name="AddTransaction" component={AddTransactionScreen} options={{ presentation: 'modal', animation: off ? 'none' : 'slide_from_bottom' }} />
                 <App.Screen name="EditTransaction" component={AddTransactionScreen} />
                 <App.Screen name="TransactionDetails" component={TransactionDetailsScreen} />
+                <App.Screen name="ClassifyQueue" component={ClassifyQueueScreen} />
                 <App.Screen name="AccountDetails" component={AccountDetailsScreen} />
                 <App.Screen name="AccountForm" component={AccountFormScreen} />
                 <App.Screen name="Reconcile" component={ReconcileScreen} />

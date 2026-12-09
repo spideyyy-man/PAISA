@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import type { MerchantMemoryEntry } from '../../domain/transactions/merchantMemory';
 import { StyleSheet, Text, View } from 'react-native';
 import { formatLocalDate, toLocalTime } from '../../domain/dates/localDate';
 import { allowedTransitions, isUnclassified, TX_STATUS_LABEL, TX_TYPE_LABEL, type TxStatus } from '../../domain/transactions/transaction';
@@ -38,6 +39,25 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
   const [targetAcctId, setTargetAcctId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Merchant memory pre-fill: when this merchant was classified before, the sheet opens
+  // with that answer ready, so confirming is one tap on Save.
+  const [merchantMemory, setMerchantMemory] = useState<MerchantMemoryEntry | null>(null);
+  const routeId = route.params.id;
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        const det = await unwrap(services.transactions.details(routeId));
+        if (!alive || det.deletedAt || !isUnclassified(det.type)) return;
+        setMerchantMemory(await services.catalog.merchantMemoryFor(det.description));
+      } catch {
+        // the main query surfaces load failures; the pre-fill is best-effort
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [routeId, services]);
 
   const run = async (fn: () => Promise<{ ok: boolean; error?: { message: string } }>, after?: () => void) => {
     setBusy(true);
@@ -65,11 +85,12 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
   const transitions = deleted ? [] : allowedTransitions(t.status);
 
   const openClassify = () => {
-    const defType = isIncoming ? 'income' : 'expense';
+    const m = merchantMemory;
+    const defType = m?.targetType ?? (isIncoming ? 'income' : 'expense');
     setTargetType(defType);
-    const cats = categories.filter((c) => c.kind === defType);
-    setTargetCatId(cats[0]?.id ?? null);
-    setTargetAcctId(accounts.find((a) => a.id !== t.accounts[0]?.id)?.id ?? null);
+    const cats = categories.filter((c) => c.kind === (defType === 'income' ? 'income' : 'expense'));
+    setTargetCatId(m?.categoryId ?? cats[0]?.id ?? null);
+    setTargetAcctId(m?.counterpartyAccountId ?? accounts.find((a) => a.id !== t.accounts[0]?.id)?.id ?? null);
     setClassifyOpen(true);
   };
 
@@ -228,6 +249,11 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
           />
         }
       >
+        {merchantMemory ? (
+          <Text style={type.caption}>
+            Pre-filled from how you classified {t.description} last time. Change anything before saving.
+          </Text>
+        ) : null}
         <SelectField
           label="Classification"
           value={targetType}

@@ -372,7 +372,7 @@ export class SqlReviewRepository implements ReviewRepository {
   constructor(private db: SqlExecutor) {}
 
   async counts() {
-    const r = await this.db.get<{ a: number; b: number; c: number; d: number }>(
+    const r = await this.db.get<{ a: number; b: number; c: number; d: number; e: number }>(
       `SELECT (SELECT count(*) FROM transaction_evidence e WHERE e.state IN ('new','needs_review')
                   AND NOT EXISTS (SELECT 1 FROM match_candidates c WHERE c.evidence_id = e.id AND c.status = 'open')) AS a,
               (SELECT count(DISTINCT c.evidence_id) FROM match_candidates c JOIN transaction_evidence e ON e.id = c.evidence_id
@@ -380,9 +380,10 @@ export class SqlReviewRepository implements ReviewRepository {
               (SELECT count(*) FROM transactions WHERE needs_review = 1 AND deleted_at IS NULL) +
               (SELECT count(*) FROM transactions WHERE status = 'unknown' AND deleted_at IS NULL AND needs_review = 0) AS c,
               (SELECT count(*) FROM reconciliation_records r WHERE status = 'difference_open'
-                  AND r.rowid = (SELECT x.rowid FROM reconciliation_records x WHERE x.account_id = r.account_id ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)) AS d`,
+                  AND r.rowid = (SELECT x.rowid FROM reconciliation_records x WHERE x.account_id = r.account_id ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)) AS d,
+              (SELECT count(*) FROM transactions WHERE type IN ('unclassified_incoming','unclassified_outgoing') AND deleted_at IS NULL) AS e`,
     );
-    return { unmatchedEvidence: r?.a ?? 0, openDuplicates: r?.b ?? 0, transactionsNeedingReview: r?.c ?? 0, reconciliationDifferences: r?.d ?? 0 };
+    return { unmatchedEvidence: r?.a ?? 0, openDuplicates: r?.b ?? 0, transactionsNeedingReview: r?.c ?? 0, reconciliationDifferences: r?.d ?? 0, unclassified: r?.e ?? 0 };
   }
 
   async importBatches(limit: number) {

@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { paisaAndroid } from '../../../modules/paisa-android';
 import { notFound, type AppError } from '../../domain/errors';
 import { err, ok, type Result } from '../../shared/result';
-import type { Category, CollectionSource, PaymentSource } from '../ports/repositories';
+import { isMerchantMemoryEntry, MERCHANT_MEMORY_KEY, merchantKeyOf, type MerchantMemory, type MerchantMemoryEntry } from '../../domain/transactions/merchantMemory';
+import type { Category, CollectionSource, PaymentSource, VaultRepositories } from '../ports/repositories';
 import { id } from '../schemas';
 import { parseInput } from '../validate';
 import type { VaultContext } from './context';
+import type { Clock } from '../ports/platform';
 
 export const CATEGORY_ICONS = [
   'utensils', 'shopping-cart', 'car', 'fuel', 'shopping-bag', 'receipt', 'home', 'heart-pulse', 'graduation-cap', 'clapperboard', 'plane', 'sparkles',
@@ -18,6 +20,82 @@ const categoryInput = z.object({
   kind: z.enum(['expense', 'income']),
   icon: z.enum(CATEGORY_ICONS),
 });
+
+/**
+ * Merchant memory: remembers what the user classified each merchant as, so the next
+ * payment from the same merchant pre-fills (or confirms in one tap). Backed by the
+ * vault's `merchant_memory` setting; validates against live categories/accounts so a
+ * deleted category or account never produces a stale suggestion.
+ */
+export function makeMerchantMemory(
+  repos: VaultRepositories,
+  clock: Clock,
+  emit?: () => void,
+) {
+  async function load(): Promise<MerchantMemory> {
+    const raw = await repos.settings.get<MerchantMemory>(MERCHANT_MEMORY_KEY);
+    if (!raw || typeof raw !== 'object') return {};
+    return Object.fromEntries(Object.entries(raw).filter(([, v]) => isMerchantMemoryEntry(v))) as MerchantMemory;
+  }
+
+  /** Validates that the remembered category/account still exist and match the remembered kind. */
+  async function validateEntry(entry: MerchantMemoryEntry): Promise<MerchantMemoryEntry | null> {
+    const needsCategory = entry.targetType === 'expense' || entry.targetType === 'income';
+    if (needsCategory) {
+      if (!entry.categoryId) return null;
+      const cat = await repos.categories.findById(entry.categoryId);
+      if (!cat || cat.kind !== entry.targetType || cat.archivedAt) return null;
+    }
+    if (entry.counterpartyAccountId) {
+      const acct = await repos.accounts.findById(entry.counterpartyAccountId);
+      if (!acct) return null;
+    }
+    return entry;
+  }
+
+  /** The remembered classification for a merchant, or null when there is no valid memory. */
+  async function merchantMemoryFor(merchant: string | null | undefined): Promise<MerchantMemoryEntry | null> {
+    const key = merchantKeyOf(merchant);
+    if (!key) return null;
+    const memory = await load();
+    const entry = memory[key];
+    if (!entry) return null;
+    return await validateEntry(entry);
+  }
+
+  /** Bulk lookup for list surfaces: one settings read, validated per distinct merchant. */
+  async function merchantMemoryForMany(merchants: (string | null | undefined)[]): Promise<Record<string, MerchantMemoryEntry | null>> {
+    const memory = await load();
+    const out: Record<string, MerchantMemoryEntry | null> = {};
+    for (const m of new Set(merchants.map(merchantKeyOf).filter((k): k is string => !!k))) {
+      const entry = memory[m];
+      out[m] = entry ? await validateEntry(entry) : null;
+    }
+    return out;
+  }
+
+  /** Upserts the user's last classification for a merchant. Pure learning — never changes the transaction. */
+  async function recordMerchantMemory(merchant: string | null | undefined, entry: Omit<MerchantMemoryEntry, 'confirms' | 'updatedAt'>): Promise<void> {
+    const key = merchantKeyOf(merchant);
+    if (!key) return;
+    const memory = await load();
+    const previous = memory[key];
+    memory[key] = {
+      ...entry,
+      // Only grows when the mapping is identical; a changed mapping resets to 1 so a
+      // future auto-apply threshold never trusts a stale habit.
+      confirms:
+        previous && previous.targetType === entry.targetType && previous.categoryId === entry.categoryId && previous.counterpartyAccountId === entry.counterpartyAccountId
+          ? previous.confirms + 1
+          : 1,
+      updatedAt: clock.now(),
+    };
+    await repos.settings.set(MERCHANT_MEMORY_KEY, memory, clock.now());
+    emit?.();
+  }
+
+  return { merchantMemoryFor, merchantMemoryForMany, recordMerchantMemory };
+}
 
 /** Categories, payment sources, settings and collection preferences. */
 export function catalogUseCases(ctx: VaultContext) {
@@ -163,6 +241,9 @@ export function catalogUseCases(ctx: VaultContext) {
     events.emit('settings');
   }
 
+  const merchantMemory = makeMerchantMemory(repos, clock, () => events.emit('settings'));
+  const { merchantMemoryFor, merchantMemoryForMany, recordMerchantMemory } = merchantMemory;
+
   return {
     listCategories: (kind?: 'expense' | 'income', includeArchived = false) => repos.categories.list({ kind, includeArchived }),
     createCategory,
@@ -176,10 +257,13 @@ export function catalogUseCases(ctx: VaultContext) {
     getSetting: <T,>(key: AppSettingKey) => repos.settings.get<T>(key),
     setSetting,
     reviewCounts: () => repos.review.counts(),
+    merchantMemoryFor,
+    merchantMemoryForMany,
+    recordMerchantMemory,
     importHistory: () => repos.review.importBatches(50),
     backups: () => repos.review.backups(20),
     recordBackup,
   };
 }
 
-export type AppSettingKey = 'privacy_mode' | 'default_account_id' | 'onboarding_completed_at' | 'reduce_motion' | 'auto_lock_minutes' | 'week_start' | 'block_screenshots';
+export type AppSettingKey = 'privacy_mode' | 'default_account_id' | 'onboarding_completed_at' | 'reduce_motion' | 'auto_lock_minutes' | 'week_start' | 'block_screenshots' | 'merchant_memory';

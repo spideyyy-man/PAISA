@@ -6,12 +6,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { formatRelativeDay, monthRange, type LocalDateRange } from '../../domain/dates/localDate';
-import type { TxType } from '../../domain/transactions/transaction';
+import { merchantKeyOf, type MerchantMemoryEntry } from '../../domain/transactions/merchantMemory';
+import { isUnclassified, type TxType } from '../../domain/transactions/transaction';
 import type { TransactionQuery, TxCursor } from '../../application/ports/repositories';
 import type { TransactionListItem } from '../../application/use-cases/transactions';
 import type { PeriodMetrics } from '../../domain/metrics/periodMetrics';
 import {
-  Card, colors, DateField, EmptyState, ErrorState, FilterChip, IconButton, MoneyText, pagePadding, BottomSheet, Button, SearchField, Segmented,
+  Banner, Card, colors, DateField, EmptyState, ErrorState, FilterChip, IconButton, MoneyText, pagePadding, BottomSheet, Button, SearchField, Segmented,
   size, SkeletonRows, space, TransactionRow, type,
 } from '../../design-system';
 import type { AppStackParams, TabParams } from '../../app/navigation/routes';
@@ -150,6 +151,60 @@ export function TransactionsScreen({ navigation, route }: Props) {
     return out;
   }, [items, today]);
 
+  // Merchant memory: unclassified rows offer a one-tap confirm when the user has classified
+  // that merchant before. Suggestions are validated by the use case (dead categories drop out).
+  const [confirmFor, setConfirmFor] = useState<Record<string, MerchantMemoryEntry | null>>({});
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const unclassified = items.filter((it) => isUnclassified(it.type));
+      if (!unclassified.length) {
+        if (alive) setConfirmFor({});
+        return;
+      }
+      const memory = await services.catalog.merchantMemoryForMany(unclassified.map((it) => it.description));
+      if (!alive) return;
+      const map: Record<string, MerchantMemoryEntry | null> = {};
+      for (const it of unclassified) {
+        const k = merchantKeyOf(it.description);
+        map[it.id] = (k ? memory[k] : null) ?? null;
+      }
+      setConfirmFor(map);
+    })().catch(() => alive && setConfirmFor({}));
+    return () => {
+      alive = false;
+    };
+  }, [items, services]);
+
+  const confirmRow = useCallback(
+    (item: TransactionListItem, entry: MerchantMemoryEntry) => {
+      setConfirmError(null);
+      void (async () => {
+        const res = await services.ingestion.classifyTransaction({
+          transactionId: item.id,
+          targetType: entry.targetType,
+          categoryId: entry.categoryId,
+          counterpartyAccountId: entry.counterpartyAccountId,
+        });
+        if (!res.ok) setConfirmError(res.error.message);
+        // classifyTransaction emits 'transactions', which reloads the list above.
+      })();
+    },
+    [services],
+  );
+
+  const confirmLabelFor = useCallback(
+    (item: TransactionListItem, entry: MerchantMemoryEntry) => {
+      const target =
+        entry.targetType === 'transfer' || entry.targetType === 'cash_withdrawal' || entry.targetType === 'cash_deposit'
+          ? lookups?.accounts.ok ? lookups.accounts.value.accounts.find((a) => a.id === entry.counterpartyAccountId)?.name : undefined
+          : lookups?.categories.find((c) => c.id === entry.categoryId)?.name;
+      return target ? `Confirm · ${target}` : 'Confirm';
+    },
+    [lookups],
+  );
+
   const advancedCount = (advanced.accountIds?.length ?? 0) + (advanced.categoryIds?.length ?? 0) + (advanced.statuses?.length ?? 0) + (advanced.sources?.length ?? 0) + (advanced.minAmount !== undefined ? 1 : 0) + (advanced.maxAmount !== undefined ? 1 : 0);
   const filtered = !!debounced || chip !== 'all' || advancedCount > 0 || !!deepTypes;
   const clearAll = () => {
@@ -209,6 +264,7 @@ export function TransactionsScreen({ navigation, route }: Props) {
           <FilterChip key={c.value} label={c.label} selected={!deepTypes && chip === c.value} onPress={() => { setDeepTypes(null); setChip(c.value); }} />
         ))}
       </ScrollView>
+      {confirmError ? <View style={styles.confirmErrorWrap}><Banner tone="danger" text={confirmError} /></View> : null}
       {deepLabel && (deepTypes || advancedCount) ? (
         <View style={styles.deep}>
           <Text style={[type.captionMedium, { color: colors.lime, flex: 1 }]}>Filtered: {deepLabel}</Text>
@@ -229,7 +285,19 @@ export function TransactionsScreen({ navigation, route }: Props) {
           item.kind === 'header' ? (
             <Text style={[type.captionMedium, styles.dayHeader]}>{item.label}</Text>
           ) : (
-            <TransactionRow item={item.item} onPress={open} />
+            <TransactionRow
+              item={item.item}
+              onPress={open}
+              confirm={
+                confirmFor[item.item.id]
+                  ? {
+                      label: confirmLabelFor(item.item, confirmFor[item.item.id]!),
+                      accessibilityLabel: `${confirmLabelFor(item.item, confirmFor[item.item.id]!)} for ${item.item.description}`,
+                      onConfirm: () => confirmRow(item.item, confirmFor[item.item.id]!),
+                    }
+                  : undefined
+              }
+            />
           )
         }
         ListEmptyComponent={
@@ -268,6 +336,7 @@ export function TransactionsScreen({ navigation, route }: Props) {
 }
 
 const styles = StyleSheet.create({
+  confirmErrorWrap: { marginTop: space.xs },
   root: { flex: 1, backgroundColor: colors.bg },
   headerWrap: { gap: space.lg, paddingBottom: space.sm },
   titleRow: { flexDirection: 'row', alignItems: 'center', minHeight: 56, gap: space.xs },
