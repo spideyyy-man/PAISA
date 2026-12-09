@@ -79,6 +79,7 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
           accessibilityRole="radio"
           accessibilityState={{ selected: o.value === value }}
           onPress={() => onChange(o.value)}
+          hitSlop={2}
           style={[styles.segmentItem, o.value === value && styles.segmentOn]}
         >
           <Text style={[type.bodyMedium, { color: o.value === value ? colors.onLime : colors.grey }]}>{o.label}</Text>

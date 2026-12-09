@@ -1,7 +1,7 @@
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import type { CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { paisaAndroid } from '../../../modules/paisa-android';
 import { formatMonth } from '../../domain/dates/localDate';
@@ -35,6 +35,22 @@ export function HomeScreen({ navigation }: Props) {
     }),
     ['transactions', 'accounts', 'categories', 'collection', 'settings'],
   );
+
+  // Real capture status for the collection card, probed the same way the collection screen does.
+  const [capture, setCapture] = useState<{ sms: boolean; notification: boolean } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [sms, notif] = await Promise.all([
+        paisaAndroid.isSmsCaptureAvailable(),
+        paisaAndroid.isNotificationCaptureAvailable().then((a) => (a ? paisaAndroid.isNotificationAccessEnabled() : false)),
+      ]);
+      if (!cancelled) setCapture({ sms, notification: notif });
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const syncNative = () => {
@@ -100,6 +116,24 @@ export function HomeScreen({ navigation }: Props) {
   const reviewTotal = d.review.transactionsNeedingReview + d.review.unmatchedEvidence + d.review.openDuplicates;
   const spendTotal = (d.topCategories.reduce((s, c) => s + c.amount, 0) + d.otherCategories) as Paise;
   const csv = d.collection.find((c) => c.source === 'csv_import');
+  const collectionRows = [
+    { icon: 'pencil' as const, live: true, text: 'Manual entry working' },
+    {
+      icon: 'file-up' as const,
+      live: true,
+      text: csv?.lastSuccessAt ? `Last statement import ${new Date(csv.lastSuccessAt).toLocaleDateString('en-IN')}` : 'No statements imported',
+    },
+    {
+      icon: 'message-square' as const,
+      live: Boolean(capture?.sms),
+      text: capture === null ? 'Bank SMS: checking…' : capture.sms ? 'Bank SMS tracking on' : 'Bank SMS not available',
+    },
+    {
+      icon: 'bell' as const,
+      live: Boolean(capture?.notification),
+      text: capture === null ? 'Payment alerts: checking…' : capture.notification ? 'Payment alerts tracking on' : 'Payment alerts not available',
+    },
+  ];
 
   return (
     <Screen background tabBarSpace onRefresh={refetch} refreshing={refreshing}>
@@ -156,6 +190,7 @@ export function HomeScreen({ navigation }: Props) {
           {reviewTotal > 0 ? (
             <Pressable
               accessibilityRole="button"
+              accessibilityHint="Opens the Notifications hub"
               onPress={() => navigation.navigate('Notifications')}
             >
               <Banner
@@ -167,7 +202,7 @@ export function HomeScreen({ navigation }: Props) {
           ) : null}
 
           {state.data.rem.show ? (
-            <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Reconcile')}>
+            <Pressable accessibilityRole="button" accessibilityHint="Opens reconciliation" onPress={() => navigation.navigate('Reconcile')}>
               <Banner
                 tone="info"
                 icon="scale"
@@ -195,18 +230,14 @@ export function HomeScreen({ navigation }: Props) {
 
           <SectionHeader title="Collection" action="Health" onAction={() => navigation.navigate('CollectionHealth')} />
           <Card onPress={() => navigation.navigate('CollectionHealth')} accessibilityLabel="Collection health">
-            <View style={styles.health}>
-              <Icon name="circle-check" color={colors.lime} size={20} />
-              <Text style={[type.body, { flex: 1 }]}>Manual entry working</Text>
-            </View>
-            <View style={styles.health}>
-              <Icon name="file-up" color={colors.grey} size={20} />
-              <Text style={[type.body, { flex: 1, color: colors.grey }]}>{csv?.lastSuccessAt ? `Last statement import ${new Date(csv.lastSuccessAt).toLocaleDateString('en-IN')}` : 'No statements imported'}</Text>
-            </View>
-            <View style={styles.health}>
-              <Icon name="message-square" color={colors.disabled} size={20} />
-              <Text style={[type.body, { flex: 1, color: colors.grey }]}>SMS reading not available</Text>
-            </View>
+            {collectionRows.map((row) => (
+              <View key={row.icon} style={styles.health}>
+                <Icon name={row.icon} color={row.live ? colors.lime : colors.disabled} size={20} />
+                <Text style={[type.body, { flex: 1 }, !row.live && { color: colors.grey }]} accessibilityLabel={row.live ? row.text : `${row.text} (not available)`}>
+                  {row.text}
+                </Text>
+              </View>
+            ))}
           </Card>
         </>
       )}
