@@ -26,6 +26,7 @@ import type { Evidence, PaymentSource, VaultRepositories } from '../ports/reposi
 import { id, optionalId } from '../schemas';
 import { parseInput } from '../validate';
 import type { VaultContext } from './context';
+import { makeMerchantMemory } from './catalog';
 import { noonOf } from './reconciliation';
 
 export type ObservationInput = {
@@ -586,10 +587,13 @@ export function ingestionUseCases(ctx: VaultContext) {
     const parsed = parseInput(classifySchema, input);
     if (!parsed.ok) return parsed;
     const v = parsed.value;
+    let learnedMerchant: string | null = null;
 
     const res = await uow.run(async (r): Promise<Result<Transaction, AppError>> => {
       const existing = await r.transactions.findById(v.transactionId);
       if (!existing || existing.deletedAt) return err(notFound('transaction'));
+      // Captured before the closure so the post-commit memory write can read it.
+      learnedMerchant = existing.description;
       if (!isUnclassified(existing.type)) {
         return err(invariant('classify.already', 'Only unclassified transactions can be classified with this action.'));
       }
@@ -667,7 +671,16 @@ export function ingestionUseCases(ctx: VaultContext) {
       return ok(updated);
     });
 
-    if (res.ok) events.emit('transactions', 'accounts');
+    if (res.ok) {
+      events.emit('transactions', 'accounts');
+      // Merchant memory: remember what the user picked so the next payment from this
+      // merchant pre-fills (or confirms in one tap). Never changes the transaction itself.
+      await makeMerchantMemory(repos, clock).recordMerchantMemory(learnedMerchant, {
+        targetType: v.targetType,
+        categoryId: v.targetType === 'expense' || v.targetType === 'income' ? v.categoryId : null,
+        counterpartyAccountId: v.counterpartyAccountId ?? null,
+      });
+    }
     return res;
   }
 

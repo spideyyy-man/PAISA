@@ -72,7 +72,7 @@ export type ReconciliationSummary = {
 
 export type BackupRecord = { id: string; kind: 'export' | 'restore'; status: string; fileName: string; createdAt: EpochMs };
 
-export type ReviewCounts = { unmatchedEvidence: number; openDuplicates: number; transactionsNeedingReview: number; reconciliationDifferences: number };
+export type ReviewCounts = { unmatchedEvidence: number; openDuplicates: number; transactionsNeedingReview: number; reconciliationDifferences: number; unclassified: number };
 
 export type AuditEntityType = 'transaction' | 'account' | 'category' | 'evidence' | 'reconciliation' | 'payment_source' | 'setting';
 export type AuditAction = 'create' | 'update' | 'status_change' | 'delete' | 'restore' | 'link' | 'unlink' | 'archive' | 'unarchive';

@@ -201,6 +201,16 @@ export function HomeScreen({ navigation }: Props) {
             </Pressable>
           ) : null}
 
+          {d.review.unclassified > 0 ? (
+            <Button
+              label={`Classify ${d.review.unclassified} captured payment${d.review.unclassified === 1 ? '' : 's'}`}
+              variant="secondary"
+              icon="tag"
+              onPress={() => navigation.navigate('ClassifyQueue')}
+              accessibilityHint="Opens the classify queue — confirm what you captured today"
+            />
+          ) : null}
+
           {state.data.rem.show ? (
             <Pressable accessibilityRole="button" accessibilityHint="Opens reconciliation" onPress={() => navigation.navigate('Reconcile')}>
               <Banner

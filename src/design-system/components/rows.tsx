@@ -24,8 +24,21 @@ export type TransactionRowData = {
   needsReview: boolean;
 };
 
+/** One-tap classification offer for an unclassified row, e.g. "Confirm · Food & Dining". */
+export type RowConfirm = { label: string; accessibilityLabel?: string; onConfirm: () => void };
+
 /** 64dp row: icon tile, description, "Category · Account · 14:32", signed amount, status (DESIGN_SYSTEM §7). */
-export const TransactionRow = memo(function TransactionRow({ item, onPress, showDate }: { item: TransactionRowData; onPress: (id: string) => void; showDate?: boolean }) {
+export const TransactionRow = memo(function TransactionRow({
+  item,
+  onPress,
+  showDate,
+  confirm,
+}: {
+  item: TransactionRowData;
+  onPress: (id: string) => void;
+  showDate?: boolean;
+  confirm?: RowConfirm;
+}) {
   const movement = isMovement(item.type) && item.signedAmount === 0;
   const muted = item.status === 'failed' || item.status === 'reversed';
   const time = toLocalTime(item.occurredAt, item.tzOffsetMin);
@@ -51,6 +64,19 @@ export const TransactionRow = memo(function TransactionRow({ item, onPress, show
         <Text style={type.caption} numberOfLines={1}>
           {meta}
         </Text>
+        {confirm ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={confirm.accessibilityLabel ?? confirm.label}
+            accessibilityHint="Classifies this transaction the way you did last time"
+            hitSlop={6}
+            onPress={confirm.onConfirm}
+            style={styles.confirmPill}
+          >
+            <Icon name="check" color={colors.lime} size={12} />
+            <Text style={styles.confirmText}>{confirm.label}</Text>
+          </Pressable>
+        ) : null}
       </View>
       <View style={styles.trailing}>
         {movement ? (
@@ -107,6 +133,8 @@ export function AccountCard({
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: size.row, paddingVertical: space.sm },
+  confirmPill: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', marginTop: 2, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: colors.limeSoft },
+  confirmText: { ...type.badge, color: colors.lime, lineHeight: 14 },
   account: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: size.accountRow, padding: space.lg, backgroundColor: colors.card, borderRadius: radius.card },
   pressed: { opacity: 0.7 },
   tile: { width: 40, height: 40, borderRadius: radius.input, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
