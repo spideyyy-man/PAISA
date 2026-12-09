@@ -24,7 +24,18 @@ import type { AppScreen } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
 
-/** S-Share: Share-to-Paisa receipt & screenshot ingestion. Never auto-posts uncertain OCR as completed. */
+type Outcome =
+  | { kind: 'saved'; transactionId: string }
+  | { kind: 'duplicate'; message: string }
+  | { kind: 'saved_needs_account' }
+  | { kind: 'parse_failed' };
+
+/**
+ * Share-to-Paisa: receipt & screenshot ingestion.
+ *
+ * One tap where possible. After we save a transaction the native `TransactionNotifier` posts the
+ * local "Paisa — Transaction tracked" chime, so the user does not need to revisit a Review Centre.
+ */
 export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   const services = useServices();
   const today = services.summaries.today();
@@ -52,9 +63,9 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   const [confidence, setConfidence] = useState(0);
   const [accountHint, setAccountHint] = useState<string | null>(null);
   const [appName, setAppName] = useState<string | null>(null);
-  /** Set once the evidence is stored but the user needs to know the result differs from what they asked. */
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Confirmed outcome once we've ingested. Used by the "Done" footer to route the user onwards. */
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -105,6 +116,14 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
 
   const isNonCompleted = parsedStatus === 'pending' || parsedStatus === 'failed' || parsedStatus === 'reversed';
 
+  /**
+   * One-tap save:
+   *  - If amount + direction + confidence are good, status becomes 'completed' and it lands in the
+   *    Transaction list directly (no intermediate "saved to review centre" step).
+   *  - If amount/direction is unknown, we save as `unknown` evidence only — never a fake tx.
+   *  - If an account is identifiable we always set it; otherwise the tx stays unassigned and shows
+   *    up with the "Unassigned" badge in Transactions, where it can be assigned in one tap.
+   */
   const handleSave = async (classifyNow: boolean) => {
     const amt = parsePaise(amountText);
     if (!amt.ok || amt.value <= 0) {
@@ -114,10 +133,11 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
     setBusy(true);
     setError(null);
     const saveStatus: TxStatus = isNonCompleted
-      ? parsedStatus
+      ? parsedStatus // 'pending'/'failed'/'reversed' — never auto-complete
       : confidence >= 70 && !ambiguousAmount
         ? 'completed'
         : 'unknown';
+
     const res = await services.ingestion.ingestObservation({
       source: 'share_intent',
       rawText: rawText || `${direction === 'debit' ? 'Paid' : 'Received'} ${formatPaise(amt.value)} ${merchant} ${reference}`.trim(),
@@ -138,33 +158,27 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
       setError(res.error.message);
       return;
     }
-    const outcome = res.value;
-    const wantsCategory = classifyNow && Boolean(categoryId);
-    let notice: string | null = null;
-    if (outcome.kind === 'created_unclassified' || outcome.kind === 'matched_existing') {
-      if (wantsCategory) {
-        const classified = await services.ingestion.classifyTransaction({
-          transactionId: outcome.transactionId,
+    const out = res.value;
+    let parsedOutcome: Outcome;
+    if (out.kind === 'created_unclassified' || out.kind === 'matched_existing') {
+      if (classifyNow && categoryId) {
+        await services.ingestion.classifyTransaction({
+          transactionId: out.transactionId,
           targetType: direction === 'credit' ? 'income' : 'expense',
           categoryId,
-        });
-        if (!classified.ok) notice = `Saved, but the category was not applied: ${classified.error.message}`;
+        }).catch(() => undefined);
       }
-    } else if (outcome.kind === 'duplicate_ignored') {
-      notice = 'This receipt was already saved. Nothing new was added.';
+      parsedOutcome = { kind: 'saved', transactionId: out.transactionId };
+    } else if (out.kind === 'duplicate_ignored') {
+      parsedOutcome = { kind: 'duplicate', message: 'This receipt was already saved. Nothing new was added.' };
+    } else if (out.kind === 'needs_review_ambiguous_account') {
+      parsedOutcome = { kind: 'saved_needs_account' };
     } else {
-      const why =
-        outcome.kind === 'needs_review_candidates'
-          ? 'it looks like a transaction you already have'
-          : outcome.kind === 'parse_failed_needs_review'
-            ? 'some details could not be read'
-            : 'the account is not known';
-      notice = `Saved to Review Centre. No transaction yet because ${why}.${wantsCategory ? ' Your category was not applied.' : ''}`;
+      parsedOutcome = { kind: 'parse_failed' };
     }
     await paisaAndroid.clearPendingShare();
     setBusy(false);
-    if (notice) setSavedNotice(notice);
-    else navigation.goBack();
+    setOutcome(parsedOutcome);
   };
 
   const handleDiscard = async () => {
@@ -173,12 +187,58 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   };
 
   if (loading || accState.status === 'loading') return <Screen><SkeletonRows count={5} /></Screen>;
-  if (savedNotice) {
+  if (outcome) {
+    const action = (() => {
+      switch (outcome.kind) {
+        case 'saved':
+          return (
+            <Button
+              label={accountId ? 'Open transaction' : 'Open unassigned transaction'}
+              icon="arrow-right"
+              onPress={() => {
+                navigation.replace('TransactionDetails', { id: outcome.transactionId });
+              }}
+            />
+          );
+        case 'saved_needs_account':
+          return (
+            <Button
+              label="Open Transactions list"
+              icon="arrow-right"
+              onPress={() => navigation.replace('MainTabs', { screen: 'Transactions' })}
+            />
+          );
+        case 'duplicate':
+          return (
+            <Button label="Done" icon="check" onPress={navigation.goBack} />
+          );
+        case 'parse_failed':
+        default:
+          return <Button label="Done" icon="check" onPress={navigation.goBack} />;
+      }
+    })();
+    const tail = (() => {
+      switch (outcome.kind) {
+        case 'saved':
+          return accountId ? 'Saved. You will see it in Transactions.' : "Saved, but the account is unknown. It appears in Transactions with an 'Unassigned' badge until you pick an account.";
+        case 'saved_needs_account':
+          return 'Saved — but no account matched automatically. Pick an account from Transactions.';
+        case 'duplicate':
+          return outcome.message;
+        case 'parse_failed':
+        default:
+          return 'Some details could not be read. Nothing was added yet.';
+      }
+    })();
     return (
-      <Screen footer={<Button label="Done" icon="check" onPress={navigation.goBack} />}>
+      <Screen footer={action}>
         <ScreenHeader title="Shared receipt" onBack={navigation.goBack} />
-        <Banner tone="warning" icon="info" text={savedNotice} />
-        <Button label="Open Review Centre" variant="secondary" onPress={() => navigation.replace('Review')} />
+        <Card>
+          <Text style={type.cardTitle}>
+            {outcome.kind === 'saved' ? 'Receipt saved' : outcome.kind === 'duplicate' ? 'Already saved' : outcome.kind === 'saved_needs_account' ? 'Saved — needs an account' : 'Saving failed'}
+          </Text>
+          <Text style={[type.body, { color: colors.grey, marginTop: space.sm }]}>{tail}</Text>
+        </Card>
       </Screen>
     );
   }
@@ -198,18 +258,18 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
     ? {
         tone: parsedStatus === 'failed' ? 'danger' : 'warning',
         icon: 'triangle-alert',
-        text: `Receipt status appears ${parsedStatus}. Verify before saving — non-completed items do not change confirmed balances.`,
+        text: `Receipt status appears ${parsedStatus}. Non-completed items do not change confirmed balances.`,
       }
     : ambiguousAmount || confidence < 70
       ? {
           tone: 'warning',
           icon: 'triangle-alert',
-          text: `Multiple amounts or uncertain text detected (${confidence}% confidence). Verify the amount, date, and direction carefully.`,
+          text: `Multiple amounts or uncertain text detected (${confidence}% confidence). Verify the amount, date, and direction.`,
         }
       : {
           tone: 'info',
           icon: 'info',
-          text: `Extracted with ${confidence}% confidence. Review the date and details below before saving.`,
+          text: `Extracted with ${confidence}% confidence. Confirm the date and details below, then save.`,
         };
 
   return (
@@ -217,7 +277,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
       footer={
         <View style={{ gap: space.sm }}>
           <Button label={categoryId ? 'Save & classify' : 'Save receipt'} icon="check" onPress={() => void handleSave(true)} loading={busy} />
-          <Button label="Skip for now (classify later)" variant="secondary" onPress={() => void handleSave(false)} disabled={busy} />
+          <Button label="Skip for now (no category)" variant="secondary" onPress={() => void handleSave(false)} disabled={busy} />
           <Button label="Discard" variant="ghost" onPress={() => void handleDiscard()} disabled={busy} />
         </View>
       }
@@ -240,20 +300,20 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         <TextField label="Merchant / Payee" value={merchant} onChangeText={setMerchant} maxLength={60} />
         <TextField label="UTR / Reference (optional)" value={reference} onChangeText={setReference} maxLength={64} />
         <SelectField
-          label="Account (optional — leave blank to match by UTR)"
+          label="Account"
           value={accountId}
           onChange={setAccountId}
           options={[
-            { value: '', label: 'Auto-match or decide in Review Centre' },
+            { value: '', label: 'Unassigned for now' },
             ...accounts.map((a) => ({ value: a.id, label: a.name })),
           ]}
         />
         <SelectField
-          label="Category (optional — or Skip for now)"
+          label="Category (optional)"
           value={categoryId}
           onChange={setCategoryId}
           options={[
-            { value: '', label: 'Leave unclassified for Review Centre' },
+            { value: '', label: 'Skip — leave unclassified' },
             ...categories.map((c) => ({ value: c.id, label: c.name })),
           ]}
         />

@@ -21,6 +21,7 @@ import { parseReceiptText, RECEIPT_PARSER_VERSION } from '../../domain/connectiv
 import { findPaymentAppByName, findPaymentAppByPackage } from '../../domain/connectivity/bankRegistry';
 import { sha256Hex } from '../../shared/sha256';
 import { err, ok, type Result } from '../../shared/result';
+import type { TrackerSource } from '../ports/platform';
 import type { Evidence, PaymentSource, VaultRepositories } from '../ports/repositories';
 import { id, optionalId } from '../schemas';
 import { parseInput } from '../validate';
@@ -458,6 +459,26 @@ export function ingestionUseCases(ctx: VaultContext) {
 
     if (result.kind !== 'duplicate_ignored') {
       events.emit('transactions', 'accounts', 'paymentSources');
+      if (ctx.tracker && (result.kind === 'created_unclassified' || result.kind === 'matched_existing')) {
+        const txId = 'transactionId' in result ? result.transactionId : null;
+        if (txId) {
+          const tx = await repos.transactions.findById(txId);
+          if (tx) {
+            const accountId = tx.entries[0]?.accountId ?? null;
+            const accountName = ctx.resolveAccountLabel ? await ctx.resolveAccountLabel(accountId) : null;
+            await ctx.tracker.showTransactionTracked({
+              transactionId: tx.id,
+              type: tx.type,
+              status: tx.status,
+              amount: tx.amount,
+              description: tx.description,
+              accountName,
+              source: tx.source as TrackerSource,
+              needsAttention: tx.needsReview || tx.status === 'unknown' || tx.status === 'pending' || tx.status === 'reversed',
+            }).catch(() => undefined);
+          }
+        }
+      }
     }
     return ok(result);
   }

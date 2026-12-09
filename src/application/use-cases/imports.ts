@@ -203,6 +203,7 @@ export function importUseCases(ctx: VaultContext) {
     const parsed = parseInput(commitInput, input);
     if (!parsed.ok) return parsed;
     const v = parsed.value;
+    const createdTxIds: string[] = [];
     let result: Result<ImportBatch, AppError>;
     try {
       result = await uow.run(async (r): Promise<Result<ImportBatch, AppError>> => {
@@ -257,6 +258,7 @@ export function importUseCases(ctx: VaultContext) {
             await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: tx.id, action: 'create', reason: 'csv_import', after: tx, at: now });
             await r.imports.insertEvidence({ ...evidence, state: 'created_transaction', transactionId: tx.id, linkMethod: 'user_created' }, now);
             batch.createdCount++;
+            createdTxIds.push(tx.id);
           } else {
             await r.imports.insertEvidence(evidence, now);
             for (const c of x.candidates) await r.imports.insertCandidate({ id: ids.uuid(), evidenceId: evidence.id, transactionId: c.transactionId, score: c.score, reasons: c.signals, status: 'open' }, now);
@@ -276,7 +278,30 @@ export function importUseCases(ctx: VaultContext) {
       await repos.collection.recordEvent('csv_import', { ok: false, message: 'A statement import failed. Nothing was saved.' }, clock.now()).catch(() => undefined);
       throw e;
     }
-    if (result.ok) events.emit('transactions', 'accounts', 'collection');
+    if (result.ok) {
+      events.emit('transactions', 'accounts', 'collection');
+      // One chip per row would bury the tray, so a multi-row statement stays quiet: the import
+      // summary screen is the confirmation for a batch. A single row still gets its notification.
+      if (ctx.tracker && createdTxIds.length === 1) {
+        const accountName = ctx.resolveAccountLabel ? await ctx.resolveAccountLabel(result.value.accountId) : null;
+        for (const txId of createdTxIds) {
+          const tx = await repos.transactions.findById(txId);
+          if (!tx) continue;
+          await ctx.tracker
+            .showTransactionTracked({
+              transactionId: tx.id,
+              type: tx.type,
+              status: tx.status,
+              amount: tx.amount,
+              description: tx.description,
+              accountName,
+              source: 'csv_import',
+              needsAttention: tx.needsReview || tx.status === 'unknown',
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
     return result;
   }
 

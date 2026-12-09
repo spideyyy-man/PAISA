@@ -1,8 +1,10 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import * as SQLite from 'expo-sqlite';
+import { paisaAndroid, type NativeTrackedEvent, type TrackerSource } from '../../modules/paisa-android';
+import { formatPaise } from '../domain/money/paise';
+import type { Clock, DatabaseOpener, Ids, SecureStorePort, TrackedTransactionEvent, TrackerPort } from '../application/ports/platform';
 import { createExecutor, type SqlValue } from '../data/db/executor';
-import type { Clock, DatabaseOpener, Ids, SecureStorePort } from '../application/ports/platform';
 
 /** SQLCipher via expo-sqlite. Fails closed: no `cipher_version` → no database (DATABASE_SCHEMA §1.1). */
 export const expoDatabaseOpener: DatabaseOpener = {
@@ -83,3 +85,61 @@ export const deviceClock: Clock = {
   now: () => Date.now(),
   tzOffsetMin: () => -new Date().getTimezoneOffset(),
 };
+
+/**
+ * Persistent tracking notifications (W-recent).
+ * Each successful persistence result in the use case pipeline calls `showTransactionTracked`; the
+ * platform adapter turns the compact event into the Android notification. Best effort: if Android
+ * has denied notifications, the call still resolves successfully and the event is dropped.
+ */
+export const expoTracker: TrackerPort = {
+  async showTransactionTracked(event: TrackedTransactionEvent): Promise<void> {
+    try {
+      if (!paisaAndroid.isAvailable()) return;
+      const source = normaliseSource(event.source);
+      const nativeEvent: NativeTrackedEvent = {
+        transactionId: event.transactionId,
+        amountDisplay: stripSymbol(formatPaise(event.amount, { sign: 'none', compactZeroPaise: true })),
+        direction: event.type === 'income' || event.type === 'refund' || event.type === 'unclassified_incoming' ? 'credit' : 'debit',
+        merchant: event.description && event.description.trim().length > 0 ? event.description.trim() : (event.type === 'income' ? 'Income' : 'Payment'),
+        accountName: event.accountName,
+        source,
+        needsAttention: event.needsAttention || event.status === 'unknown' || event.status === 'pending' || event.status === 'reversed',
+      };
+      await paisaAndroid.showTransactionTracked(nativeEvent);
+    } catch {
+      // Tracking failures are non-fatal. The transaction is durable; the user can still find it in the list.
+    }
+  },
+  async cancelTransactionTracked(transactionId: string): Promise<void> {
+    try {
+      await paisaAndroid.cancelTransactionTracked(transactionId);
+    } catch {
+      // best-effort: the notification is already gone or Android refused it
+    }
+  },
+  async canNotifyUser(): Promise<boolean> {
+    return paisaAndroid.canNotifyUser();
+  },
+};
+
+function normaliseSource(s: TrackerSource | string): TrackerSource {
+  switch (s) {
+    case 'manual':
+    case 'csv_import':
+    case 'sms':
+    case 'notification':
+    case 'share_intent':
+    case 'account_aggregator':
+    case 'system':
+      return s;
+    default:
+      return 'system';
+  }
+}
+
+function stripSymbol(formatted: string): string {
+  return formatted.startsWith('₹') ? formatted.slice(1) : formatted;
+}
+
+/** Re-exported here so the rest of the app can route user-visible copy the same way the adapter does. */

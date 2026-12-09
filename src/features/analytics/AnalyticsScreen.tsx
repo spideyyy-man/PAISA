@@ -52,6 +52,8 @@ export function AnalyticsScreen({ navigation }: Props) {
         <Button label={listMode ? 'View charts' : 'View as list'} variant="ghost" onPress={() => setListMode((v) => !v)} />
       </View>
 
+      <Button label="Category report by day" variant="secondary" icon="calendar" onPress={() => navigation.navigate('CategoryReport')} />
+
       <Segmented<Span>
         label="Range"
         value={span}

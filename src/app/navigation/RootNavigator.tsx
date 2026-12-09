@@ -29,6 +29,7 @@ import { AccountDetailsScreen } from '../../features/accounts/AccountDetailsScre
 import { AccountFormScreen } from '../../features/accounts/AccountFormScreen';
 import { ReconcileScreen } from '../../features/accounts/ReconcileScreen';
 import { AnalyticsScreen } from '../../features/analytics/AnalyticsScreen';
+import { CategoryReportScreen } from '../../features/analytics/CategoryReportScreen';
 import { SettingsScreen } from '../../features/settings/SettingsScreen';
 import { ProfileScreen, SecurityScreen } from '../../features/settings/ProfileSecurityScreens';
 import { ChangePasswordScreen } from '../../features/settings/ChangePasswordScreen';
@@ -38,7 +39,7 @@ import { BackupScreen } from '../../features/settings/BackupScreen';
 import { RestoreScreen } from '../../features/settings/RestoreScreen';
 import { DeleteDataScreen } from '../../features/settings/DeleteDataScreen';
 import { NotificationsScreen } from '../../features/notifications/NotificationsScreen';
-import { ImportHistoryScreen, ReviewScreen } from '../../features/review/ReviewScreens';
+import { ImportHistoryScreen } from '../../features/review/ReviewScreens';
 import { UnmatchedReviewScreen } from '../../features/review/UnmatchedReviewScreen';
 import { DuplicateReviewScreen } from '../../features/review/DuplicateReviewScreen';
 import { DeferredScreen } from '../../features/review/DeferredScreen';
@@ -123,7 +124,7 @@ export function RootNavigator() {
                 <App.Screen name="AccountForm" component={AccountFormScreen} />
                 <App.Screen name="Reconcile" component={ReconcileScreen} />
                 <App.Screen name="Notifications" component={NotificationsScreen} />
-                <App.Screen name="Review" component={ReviewScreen} />
+                <App.Screen name="CategoryReport" component={CategoryReportScreen} />
                 <App.Screen name="UnmatchedReview" component={UnmatchedReviewScreen} />
                 <App.Screen name="DuplicateReview" component={DuplicateReviewScreen} />
                 <App.Screen name="ImportStatement" component={ImportStatementScreen} />

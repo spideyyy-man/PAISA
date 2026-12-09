@@ -1,4 +1,6 @@
 import type { SqlExecutor } from '../../data/db/executor';
+import type { Paise } from '../../domain/money/paise';
+import type { TxStatus, TxType } from '../../domain/transactions/transaction';
 import type { KdfParams } from './repositories';
 
 export interface Clock {
@@ -28,6 +30,40 @@ export interface SecureStorePort {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
   remove(key: string): Promise<void>;
+}
+
+export type TrackerSource =
+  | 'manual'
+  | 'csv_import'
+  | 'sms'
+  | 'notification'
+  | 'share_intent'
+  | 'account_aggregator'
+  | 'system';
+
+/** Compact description of a transaction that just became durable in the SQLCipher vault, fired from the post-commit hook. */
+export type TrackedTransactionEvent = {
+  transactionId: string;
+  /** 'expense' / 'income' / 'transfer' / 'refund' / 'unclassified_*' / etc. */
+  type: TxType | string;
+  status: TxStatus;
+  amount: Paise;
+  /** Plain-text merchant or fallback description. */
+  description: string;
+  /** Owning account name; null when the transaction is still unassigned. */
+  accountName: string | null;
+  source: TrackerSource;
+  /** True when the user still has work to do (unclassified direction or status === 'unknown'). */
+  needsAttention: boolean;
+};
+
+/** Posts a "Transaction tracked" local notification, exactly once and only after persistence succeeds. */
+export interface TrackerPort {
+  showTransactionTracked(event: TrackedTransactionEvent): Promise<void>;
+  /** Best-effort dismissal when a transaction is later deleted or edited to a non-tracked state. */
+  cancelTransactionTracked(transactionId: string): Promise<void>;
+  /** Cheap platform probe used by UI surfaces ("Notifications blocked?" copy). */
+  canNotifyUser(): Promise<boolean>;
 }
 
 /** User-chosen files through the Android system picker (Storage Access Framework). `null` = the user cancelled. */

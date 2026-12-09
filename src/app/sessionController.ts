@@ -1,6 +1,6 @@
 import { AppState, type AppStateStatus } from 'react-native';
 import { paisaAndroid } from '../../modules/paisa-android';
-import type { Clock, CryptoPort, DatabaseOpener, FilePort, Ids, ScreenSecurityPort, SecureStorePort } from '../application/ports/platform';
+import type { Clock, CryptoPort, DatabaseOpener, FilePort, Ids, ScreenSecurityPort, SecureStorePort, TrackerPort } from '../application/ports/platform';
 import type { AppError } from '../domain/errors';
 import { BACKUP_MIME } from '../security/backupFormat';
 import { err, ok, type Result } from '../shared/result';
@@ -12,6 +12,7 @@ import { useSession } from './state/session';
 export type Platform = {
   opener: DatabaseOpener; crypto: CryptoPort; secureStore: SecureStorePort; clock: Clock; ids: Ids;
   files: FilePort; screen: ScreenSecurityPort; appVersion: string;
+  tracker?: TrackerPort;
 };
 
 let platform: Platform | null = null;
@@ -54,6 +55,7 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
   const services = servicesForVault(vault.db, platform.clock, platform.ids, {
     userId: vault.userId,
     isMultiUserDevice: async () => (((await useSession.getState().auth?.listUsers())?.length ?? 0) > 1),
+    tracker: platform.tracker,
   });
   try {
     const [privacy, motion, autoLock, onboarded, blockShots, collection, allUsers, ownerId] = await Promise.all([
@@ -72,7 +74,7 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
       await paisaAndroid.setNotificationOwnerUserId(null).catch(() => undefined);
       activeOwner = null;
     }
-    if (!activeOwner && allUsers.length <= 1 && collection.find((c) => c.source === 'notification')?.enabled) {
+    if (!activeOwner && allUsers.length <= 1 && collection.some((c) => (c.source === 'notification' || c.source === 'sms') && c.enabled)) {
       await paisaAndroid.setNotificationOwnerUserId(vault.userId).catch(() => undefined);
     }
     if (epoch !== sessionEpoch) {

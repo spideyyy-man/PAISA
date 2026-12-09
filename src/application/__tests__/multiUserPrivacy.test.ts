@@ -22,6 +22,7 @@ describe('Multi-user notification spool isolation & OS reminder redaction (SEC-0
       },
     ];
 
+    jest.spyOn(paisaAndroid, 'isNotificationCaptureAvailable').mockResolvedValue(true);
     jest.spyOn(paisaAndroid, 'isNotificationAccessEnabled').mockResolvedValue(true);
     jest.spyOn(paisaAndroid, 'getNotificationOwnerUserId').mockImplementation(async () => nativeOwner);
     jest.spyOn(paisaAndroid, 'setNotificationOwnerUserId').mockImplementation(async (nextId) => {

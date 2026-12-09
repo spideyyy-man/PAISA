@@ -91,5 +91,58 @@ class PaisaAndroidModule : Module() {
       val ctx = appContext.reactContext ?: return@AsyncFunction false
       NotificationManagerCompat.from(ctx).areNotificationsEnabled()
     }
+
+    /** False in link builds (PAISA_CHANNEL=link): the plugin strips the listener from the manifest. */
+    AsyncFunction("isNotificationCaptureAvailable") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      try {
+        val cn = android.content.ComponentName(ctx.packageName, "expo.modules.paisaandroid.PaisaNotificationListenerService")
+        ctx.packageManager.getServiceInfo(cn, 0) != null
+      } catch (e: Exception) {
+        false
+      }
+    }
+
+    /** True only in Play builds made with PAISA_SMS=1, and only once the user grants RECEIVE_SMS. */
+    AsyncFunction("isSmsCaptureAvailable") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      try {
+        val cn = android.content.ComponentName(ctx.packageName, "expo.modules.paisaandroid.PaisaSmsReceiver")
+        val pm = ctx.packageManager
+        pm.getReceiverInfo(cn, 0) != null &&
+          pm.checkPermission(android.Manifest.permission.RECEIVE_SMS, ctx.packageName) == android.content.pm.PackageManager.PERMISSION_GRANTED
+      } catch (e: Exception) {
+        false
+      }
+    }
+
+    /** Fires the "Transaction tracked" notification; only ever called after the row is durable. */
+    AsyncFunction("showTransactionTracked") { event: Map<String, Any?> ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      TransactionNotifier.show(ctx, event)
+    }
+
+    AsyncFunction("cancelTransactionTracked") { transactionId: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      TransactionNotifier.cancel(ctx, transactionId)
+    }
+
+    AsyncFunction("canNotifyUser") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+    }
+
+    /**
+     * Reads and clears the transaction id carried by a notification tap. MainActivity replays the tap
+     * intent through `setIntent`, so the running app sees it here without any extra receiver.
+     */
+    AsyncFunction("consumePendingTransaction") {
+      val activity = appContext.currentActivity ?: return@AsyncFunction null
+      val intent = activity.intent ?: return@AsyncFunction null
+      val txId = intent.getStringExtra(TransactionNotifier.EXTRA_TX_ID)?.trim().orEmpty()
+      if (txId.isEmpty()) return@AsyncFunction null
+      intent.removeExtra(TransactionNotifier.EXTRA_TX_ID)
+      txId
+    }
   }
 }

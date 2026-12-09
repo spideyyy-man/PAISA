@@ -60,6 +60,15 @@ export function AccountFormScreen() {
     return services.accounts.create({ kind, name, institution, last4, openingBalance: parsed.value, openingBalanceDate: date, balanceType: kind === 'cash' ? undefined : balanceType });
   }, [existing, services, name, institution, last4, opening, kind, date, balanceType]);
 
+  const inferredName = !name.trim() && kind !== 'cash'
+    ? bankChoice === 'custom' || kind === 'wallet'
+      ? (kind === 'wallet' ? 'Wallet' : 'Bank account').trim()
+      : (() => {
+          const b = INDIAN_BANKS.find((x) => x.id === bankChoice);
+          return b ? `${b.shortName} ${kind === 'savings' ? 'Savings' : kind === 'current' ? 'Current' : ''}`.trim() : '';
+        })()
+    : '';
+
   const { submit, busy, success, fieldErrors, formError } = useSubmit(action, () => navigation.goBack());
 
   if (loading) return <Screen><SkeletonRows count={4} /></Screen>;
@@ -111,7 +120,7 @@ export function AccountFormScreen() {
           ) : null}
         </>
       ) : null}
-      <TextField label="Account name" value={name} onChangeText={setName} placeholder={isCard ? 'HDFC Millennia' : kind === 'cash' ? 'Cash' : kind === 'wallet' ? 'FamApp Wallet' : 'SBI Savings'} error={fieldErrors.name} maxLength={60} />
+      <TextField label="Account name" value={name} onChangeText={setName} placeholder={inferredName || (isCard ? 'HDFC Millennia' : kind === 'cash' ? 'Cash' : kind === 'wallet' ? 'FamApp Wallet' : 'SBI Savings')} error={fieldErrors.name} maxLength={60} />
       {kind !== 'cash' && (existing || bankChoice === 'custom' || (kind !== 'savings' && kind !== 'current')) ? (
         <TextField label="Bank or provider (optional)" value={institution} onChangeText={setInstitution} error={fieldErrors.institution} maxLength={60} />
       ) : null}

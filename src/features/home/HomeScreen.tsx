@@ -41,6 +41,10 @@ export function HomeScreen({ navigation }: Props) {
       void paisaAndroid.getPendingShare().then((s) => {
         if (s) navigation.navigate('ShareReceipt');
       });
+      // A tap on a "Transaction tracked" notification leaves its tx id on the launch intent; pull it here.
+      void paisaAndroid.consumePendingTransaction().then((pendingTxId) => {
+        if (pendingTxId) navigation.navigate('TransactionDetails', { id: pendingTxId });
+      });
       void services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item), { userId });
       void (async () => {
         const users = auth ? await auth.listUsers().catch(() => null) : null;
@@ -125,6 +129,20 @@ export function HomeScreen({ navigation }: Props) {
             {d.pendingTotal !== 0 ? <MoneyText value={d.pendingTotal} prefix="Pending, not in balance: " style={type.caption} tone="transfer" /> : null}
           </Card>
 
+          <SectionHeader title="Where the money went" action="Details" onAction={() => navigation.navigate('MainTabs', { screen: 'Analytics' })} />
+          <Card>
+            {spendTotal > 0 ? (
+              <DonutChart
+                centerLabel="This month"
+                total={spendTotal}
+                slices={[...d.topCategories.map((c) => ({ id: c.categoryId, label: c.name, value: c.amount })), ...(d.otherCategories > 0 ? [{ id: 'other', label: 'Other', value: d.otherCategories }] : [])]}
+                onSelect={(id) => id !== 'other' && toTransactions({ filters: { range: d.month, categoryIds: [id], types: ['expense', 'refund'], label: 'Category this month' } })}
+              />
+            ) : (
+              <Text style={[type.body, { color: colors.grey }]}>No spending recorded this month yet.</Text>
+            )}
+          </Card>
+
           <SectionHeader title={formatMonth(d.month.start)} action="Analytics" onAction={() => navigation.navigate('MainTabs', { screen: 'Analytics' })} />
           <View style={styles.grid}>
             <MetricCard label="Income" value={m.income} tone="income" onPress={() => toTransactions({ filters: { range: d.month, types: ['income'], label: 'Income this month' } })} />
@@ -136,8 +154,15 @@ export function HomeScreen({ navigation }: Props) {
           </View>
 
           {reviewTotal > 0 ? (
-            <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Review')}>
-              <Banner text={`${reviewTotal} item${reviewTotal === 1 ? '' : 's'} need${reviewTotal === 1 ? 's' : ''} your review`} />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => navigation.navigate('Notifications')}
+            >
+              <Banner
+                tone="warning"
+                icon="triangle-alert"
+                text={`${reviewTotal} item${reviewTotal === 1 ? '' : 's'} need${reviewTotal === 1 ? 's' : ''} your attention — tap to fix`}
+              />
             </Pressable>
           ) : null}
 
@@ -161,20 +186,6 @@ export function HomeScreen({ navigation }: Props) {
           {d.accounts.slice(0, 4).map((a) => (
             <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation)} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
           ))}
-
-          <SectionHeader title="Spending" action="Details" onAction={() => navigation.navigate('MainTabs', { screen: 'Analytics' })} />
-          <Card>
-            {spendTotal > 0 ? (
-              <DonutChart
-                centerLabel="This month"
-                total={spendTotal}
-                slices={[...d.topCategories.map((c) => ({ id: c.categoryId, label: c.name, value: c.amount })), ...(d.otherCategories > 0 ? [{ id: 'other', label: 'Other', value: d.otherCategories }] : [])]}
-                onSelect={(id) => id !== 'other' && toTransactions({ filters: { range: d.month, categoryIds: [id], types: ['expense', 'refund'], label: 'Category this month' } })}
-              />
-            ) : (
-              <Text style={[type.body, { color: colors.grey }]}>No spending recorded this month yet.</Text>
-            )}
-          </Card>
 
           <SectionHeader title="Recent" action="See all" onAction={() => toTransactions()} />
           {d.recent.length === 0 ? <Text style={[type.body, { color: colors.grey }]}>No transactions yet. Tap + to add one.</Text> : null}

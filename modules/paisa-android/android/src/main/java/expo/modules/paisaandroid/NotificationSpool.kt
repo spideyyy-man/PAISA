@@ -327,8 +327,27 @@ object NotificationSpool {
     RegexOption.IGNORE_CASE
   )
 
+  /** SMS share the spool as "sms:<sender>"; keep in step with SMS_SPOOL_PREFIX in index.ts. */
+  const val SMS_PREFIX = "sms:"
+
+  // DLT sender headers look like "AX-HDFCBK" or "AX-HDFCBK-S"; "-P" marks promotions. Phone numbers never match.
+  private val SMS_HEADER_REGEX = Regex("^(?:[A-Z]{2}-)?([A-Z]{6})(?:-([STGP]))?$")
+
+  // shortcut: token match on the 6-letter header (banks in bankRegistry.ts); may miss a bank's unusual header, extend from real SMS seen on test phones.
+  private val BANK_HEADER_TOKENS = listOf("SBI", "HDFC", "ICICI", "AXIS", "KOTAK", "IDFC", "INDUS", "BOB", "PNB", "CANBNK", "FEDBNK", "YESB")
+
+  /** Decided from the sender alone, so a personal SMS is discarded without its text being read. */
+  fun isBankSmsSender(sender: String): Boolean {
+    val m = SMS_HEADER_REGEX.matchEntire(sender.trim().uppercase()) ?: return false
+    if (m.groupValues[2] == "P") return false
+    return BANK_HEADER_TOKENS.any { m.groupValues[1].contains(it) }
+  }
+
   fun shouldCapture(packageName: String, title: String?, body: String): Boolean {
-    if (!ALLOWED_PACKAGES.contains(packageName)) return false
+    val allowed =
+      if (packageName.startsWith(SMS_PREFIX)) isBankSmsSender(packageName.removePrefix(SMS_PREFIX))
+      else ALLOWED_PACKAGES.contains(packageName)
+    if (!allowed) return false
     val combined = "${title ?: ""} $body".trim()
     if (combined.isEmpty()) return false
     if (OTP_OR_PRIVATE_REGEX.containsMatchIn(combined)) return false

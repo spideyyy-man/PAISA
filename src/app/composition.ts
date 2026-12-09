@@ -11,7 +11,7 @@ import { notificationUseCases } from '../application/use-cases/notifications';
 import { reminderUseCases } from '../application/use-cases/reminders';
 import { summaryUseCases } from '../application/use-cases/summaries';
 import { transactionUseCases } from '../application/use-cases/transactions';
-import type { Clock, Ids } from '../application/ports/platform';
+import type { Clock, Ids, TrackerPort } from '../application/ports/platform';
 import { vaultRepositories, vaultUnitOfWork } from '../data/repositories/vaultRepositories';
 import type { SqlExecutor } from '../data/db/executor';
 import { createEventBus } from '../shared/events';
@@ -40,6 +40,8 @@ export type VaultServiceOptions = {
   userId?: string;
   isMultiUserDevice?: () => Promise<boolean> | boolean;
   connectivityProvider?: BankConnectivityProvider;
+  tracker?: TrackerPort;
+  resolveAccountLabel?: (accountId: string | null) => Promise<string | null>;
 };
 
 function isBankConnectivityProvider(
@@ -57,6 +59,15 @@ export function servicesForVault(
   const opts: VaultServiceOptions = isBankConnectivityProvider(optionsOrProvider)
     ? { connectivityProvider: optionsOrProvider }
     : (optionsOrProvider ?? {});
+  let accountCache: Map<string, string> | null = null;
+  const resolveAccountLabel = opts.resolveAccountLabel ?? (async (id) => {
+    if (!id) return null;
+    if (!accountCache) {
+      const acc = await vaultRepositories(db).accounts.list({ includeArchived: true });
+      accountCache = new Map(acc.map((a) => [a.id, a.name] as const));
+    }
+    return accountCache.get(id) ?? null;
+  });
   return createVaultServices(
     {
       repos: vaultRepositories(db),
@@ -66,6 +77,8 @@ export function servicesForVault(
       events: createEventBus(),
       userId: opts.userId,
       isMultiUserDevice: opts.isMultiUserDevice,
+      tracker: opts.tracker,
+      resolveAccountLabel,
     },
     opts.connectivityProvider,
   );

@@ -207,4 +207,19 @@ class NotificationSpoolTest {
     assertTrue(store.readAll("user-b").isEmpty())
     assertFalse(File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE).exists())
   }
+
+  @Test
+  fun bankSmsSendersAreCapturedAndEverythingElseIsDropped() {
+    assertTrue(NotificationSpool.isBankSmsSender("AX-HDFCBK"))
+    assertTrue(NotificationSpool.isBankSmsSender("vm-sbiinb-s"))
+    assertTrue(NotificationSpool.isBankSmsSender("ICICIB"))
+    assertFalse(NotificationSpool.isBankSmsSender("+919876543210")) // personal number
+    assertFalse(NotificationSpool.isBankSmsSender("AX-HDFCBK-P")) // promotion
+    assertFalse(NotificationSpool.isBankSmsSender("AX-SWIGGY"))
+
+    val sms = NotificationSpool.SMS_PREFIX + "AX-HDFCBK-S"
+    assertTrue(NotificationSpool.shouldCapture(sms, null, "Rs.500.00 debited from A/c XX1122. UPI Ref 611122223333"))
+    assertFalse(NotificationSpool.shouldCapture(sms, null, "123456 is your OTP. Do not share it."))
+    assertFalse(NotificationSpool.shouldCapture(NotificationSpool.SMS_PREFIX + "+919876543210", null, "Rs.500 sent, check UPI"))
+  }
 }

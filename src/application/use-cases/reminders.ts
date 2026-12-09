@@ -1,4 +1,4 @@
-import { paisaAndroid } from '../../../modules/paisa-android';
+import { paisaAndroid, SMS_SPOOL_PREFIX } from '../../../modules/paisa-android';
 import { toLocalDate, type EpochMs, type LocalDate } from '../../domain/dates/localDate';
 import type { VaultContext } from './context';
 
@@ -116,18 +116,20 @@ export function reminderUseCases(ctx: VaultContext) {
    * strictly gated on both per-vault collection enablement and device-level owner userId match.
    */
   async function drainNativeNotifications(
-    ingest: (item: { source: 'notification'; externalEventId: string; packageName: string; title: string | null; rawText: string; occurredAt: EpochMs; parserVersion: string }) => Promise<{ ok: boolean }>,
+    ingest: (
+      item:
+        | { source: 'notification'; externalEventId: string; packageName: string; title: string | null; rawText: string; occurredAt: EpochMs; parserVersion: string }
+        | { source: 'sms'; externalEventId: string; sender: string; rawText: string; occurredAt: EpochMs },
+    ) => Promise<{ ok: boolean }>,
     opts?: { userId?: string },
   ): Promise<number> {
     const activeUserId = (opts?.userId ?? ctx.userId ?? '').trim();
     if (!activeUserId) return 0;
 
     const health = await repos.collection.list();
-    const notifHealth = health.find((h) => h.source === 'notification');
-    if (!notifHealth?.enabled) return 0;
-
-    const enabled = await paisaAndroid.isNotificationAccessEnabled();
-    if (!enabled) return 0;
+    const smsOn = Boolean(health.find((h) => h.source === 'sms')?.enabled);
+    const notifOn = Boolean(health.find((h) => h.source === 'notification')?.enabled) && (await paisaAndroid.isNotificationAccessEnabled());
+    if (!notifOn && !smsOn) return 0;
 
     const ownerUserId = await paisaAndroid.getNotificationOwnerUserId();
     if (!ownerUserId || ownerUserId !== activeUserId) return 0;
@@ -136,15 +138,22 @@ export function reminderUseCases(ctx: VaultContext) {
     if (!items.length) return 0;
     const acked: string[] = [];
     for (const item of items) {
-      const res = await ingest({
-        source: 'notification',
-        externalEventId: item.eventId,
-        packageName: item.packageName,
-        title: item.title,
-        rawText: item.body,
-        occurredAt: item.postedAt,
-        parserVersion: item.parserVersion,
-      });
+      const isSms = item.packageName.startsWith(SMS_SPOOL_PREFIX);
+      // An item whose source is off stays queued until it is turned back on.
+      if (isSms ? !smsOn : !notifOn) continue;
+      const res = await ingest(
+        isSms
+          ? { source: 'sms', externalEventId: item.eventId, sender: item.packageName.slice(SMS_SPOOL_PREFIX.length), rawText: item.body, occurredAt: item.postedAt }
+          : {
+              source: 'notification',
+              externalEventId: item.eventId,
+              packageName: item.packageName,
+              title: item.title,
+              rawText: item.body,
+              occurredAt: item.postedAt,
+              parserVersion: item.parserVersion,
+            },
+      );
       if (res.ok) acked.push(item.eventId);
     }
     await paisaAndroid.acknowledgeNotificationSpool(activeUserId, acked);
