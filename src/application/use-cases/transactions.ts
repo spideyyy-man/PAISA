@@ -10,6 +10,7 @@ import type { Category, TransactionQuery, TransactionWithEntries, TxCursor, Vaul
 import { amountPaise, description, id, notes, optionalId, reference, txStatus, when } from '../schemas';
 import { parseInput } from '../validate';
 import type { VaultContext } from './context';
+import type { TrackerSource, TrackedTransactionEvent } from '../ports/platform';
 
 // ── Input schemas ────────────────────────────────────────────
 const simpleInput = z.object({
@@ -86,7 +87,7 @@ export type TransactionDetails = TransactionWithEntries & {
 const MOVEMENT_ICON: Partial<Record<TxType, string>> = { transfer: 'arrow-left-right', cash_withdrawal: 'banknote', cash_deposit: 'landmark', adjustment: 'scale' };
 
 export function transactionUseCases(ctx: VaultContext) {
-  const { repos, uow, clock, ids, events } = ctx;
+  const { repos, uow, clock, ids, events, tracker, resolveAccountLabel } = ctx;
 
   async function loadAccount(r: VaultRepositories, accountId: string): Promise<Result<Account, AppError>> {
     const a = await r.accounts.findById(accountId);
@@ -117,18 +118,23 @@ export function transactionUseCases(ctx: VaultContext) {
     const parsed = parseInput(simpleInput, input);
     if (!parsed.ok) return parsed;
     const v = parsed.value;
-    return uow.run(async (r) => {
+    const result = await uow.run(async (r) => {
       const account = await loadAccount(r, v.accountId);
       if (!account.ok) return account;
       const catErr = await checkCategory(r, v.categoryId, v.type);
       if (catErr) return err(catErr);
       const built = buildLedgerEntries({ type: v.type, amount: v.amount as Paise, account: account.value });
       if (!built.ok) return built;
-      const tx = newTx({ ...v, amount: v.amount as Paise, reference: normalizeReference(v.reference), categoryId: v.categoryId });
+      const tx = newTx({ ...v, amount: v.amount as Paise, reference: normalizeReference(v.reference), categoryId: v.categoryId, source: 'manual' });
       await r.transactions.insert(tx, attach(tx, built.value));
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: tx.id, action: 'create', after: tx, at: tx.createdAt });
       return ok(tx);
-    }).then(emitted);
+    });
+    if (result.ok) {
+      events.emit('transactions', 'accounts');
+      await notifyTracked(result.value, v.accountId);
+    }
+    return result;
   }
 
   /** Transfer, cash withdrawal or cash deposit, with an optional fee recorded as a linked expense. */
@@ -136,7 +142,8 @@ export function transactionUseCases(ctx: VaultContext) {
     const parsed = parseInput(transferInput, input);
     if (!parsed.ok) return parsed;
     const v = parsed.value;
-    return uow.run(async (r) => {
+    const notifyTargets: Transaction[] = [];
+    const result = await uow.run(async (r) => {
       const from = await loadAccount(r, v.fromAccountId);
       if (!from.ok) return from;
       const to = await loadAccount(r, v.toAccountId);
@@ -144,20 +151,26 @@ export function transactionUseCases(ctx: VaultContext) {
       const built = buildLedgerEntries({ type: v.type, amount: v.amount as Paise, from: from.value, to: to.value });
       if (!built.ok) return built;
       const label = v.type === 'cash_withdrawal' ? 'Cash withdrawal' : v.type === 'cash_deposit' ? 'Cash deposit' : `Transfer to ${to.value.name}`;
-      const tx = newTx({ ...v, amount: v.amount as Paise, description: v.description || label, reference: normalizeReference(v.reference), notes: v.notes });
+      const tx = newTx({ ...v, amount: v.amount as Paise, description: v.description || label, reference: normalizeReference(v.reference), notes: v.notes, source: 'manual' });
       await r.transactions.insert(tx, attach(tx, built.value));
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: tx.id, action: 'create', after: tx, at: tx.createdAt });
+      notifyTargets.push(tx);
       if (v.fee) {
         const feeCat = await r.categories.findSystem('expense', 'Bank charges');
         if (!feeCat) throw new Error('Bank charges category missing');
         const feeEntries = buildLedgerEntries({ type: 'expense', amount: v.fee as Paise, account: from.value });
         if (!feeEntries.ok) throw new Error(feeEntries.error.message);
-        const fee = newTx({ type: 'expense', status: v.status, amount: v.fee as Paise, description: `Fee: ${tx.description}`, occurredAt: v.occurredAt, tzOffsetMin: v.tzOffsetMin, categoryId: feeCat.id, parentId: tx.id });
+        const fee = newTx({ type: 'expense', status: v.status, amount: v.fee as Paise, description: `Fee: ${tx.description}`, occurredAt: v.occurredAt, tzOffsetMin: v.tzOffsetMin, categoryId: feeCat.id, parentId: tx.id, source: 'manual' });
         await r.transactions.insert(fee, attach(fee, feeEntries.value));
         await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: fee.id, action: 'create', after: fee, at: fee.createdAt });
       }
       return ok(tx);
-    }).then(emitted);
+    });
+    if (result.ok) {
+      events.emit('transactions', 'accounts');
+      for (const tx of notifyTargets) await notifyTracked(tx, v.fromAccountId);
+    }
+    return result;
   }
 
   async function refundRules(r: VaultRepositories, refundOfId: string | null, amount: Paise, excludeRefundId?: string): Promise<Result<Transaction | null, AppError>> {
@@ -176,7 +189,7 @@ export function transactionUseCases(ctx: VaultContext) {
     const parsed = parseInput(refundInput, input);
     if (!parsed.ok) return parsed;
     const v = parsed.value;
-    return uow.run(async (r) => {
+    const result = await uow.run(async (r) => {
       const account = await loadAccount(r, v.accountId);
       if (!account.ok) return account;
       const original = await refundRules(r, v.refundOfId, v.amount as Paise);
@@ -189,12 +202,17 @@ export function transactionUseCases(ctx: VaultContext) {
       if (!built.ok) return built;
       const tx = newTx({
         ...v, type: 'refund', amount: v.amount as Paise, description: v.description || `Refund: ${original.value?.description ?? 'purchase'}`,
-        reference: normalizeReference(v.reference), refundOfId: original.value?.id ?? null, categoryId: original.value ? null : v.categoryId,
+        reference: normalizeReference(v.reference), refundOfId: original.value?.id ?? null, categoryId: original.value ? null : v.categoryId, source: 'manual',
       });
       await r.transactions.insert(tx, attach(tx, built.value));
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: tx.id, action: 'create', after: tx, at: tx.createdAt });
       return ok(tx);
-    }).then(emitted);
+    });
+    if (result.ok) {
+      events.emit('transactions', 'accounts');
+      await notifyTracked(result.value, v.accountId);
+    }
+    return result;
   }
 
   const updateInput = z.object({
@@ -331,6 +349,53 @@ export function transactionUseCases(ctx: VaultContext) {
   function emitted<T>(res: Result<T, AppError>): Result<T, AppError> {
     if (res.ok) events.emit('transactions', 'accounts');
     return res;
+  }
+
+  /**
+   * Fire the post-commit "Transaction tracked" notification. Only tx-bearing payloads are tracked.
+   * `tx.source` here is the persisted source — never invent it.
+   * Caller passes the primary account ID, which is required because the persisted `Transaction`
+   * row does not carry ledger entries (those live on `TransactionWithEntries`).
+   */
+  async function notifyTracked(tx: Transaction, primaryAccountId: string | null): Promise<void> {
+    if (!tracker) return;
+    if (tx.deletedAt) return;
+    // We notify for: manual, sms, notification, share_intent, account_aggregator, csv_import.
+    // Manual entries get the same chime so the user never wonders if Save worked.
+    const source = (tx.source ?? 'manual') as TrackerSource;
+    const accountName = primaryAccountId && resolveAccountLabel ? await resolveAccountLabel(primaryAccountId) : null;
+    const event: TrackedTransactionEvent = {
+      transactionId: tx.id,
+      type: tx.type,
+      status: tx.status,
+      amount: tx.amount,
+      description: tx.description || defaultDescription(tx.type),
+      accountName,
+      source,
+      needsAttention: tx.needsReview || tx.status === 'unknown' || tx.status === 'pending' || tx.status === 'reversed',
+    };
+    await tracker.showTransactionTracked(event);
+  }
+
+  function defaultDescription(type: TxType): string {
+    switch (type) {
+      case 'income':
+        return 'Income';
+      case 'refund':
+        return 'Refund';
+      case 'transfer':
+      case 'cash_withdrawal':
+      case 'cash_deposit':
+        return 'Transfer';
+      case 'adjustment':
+        return 'Balance adjustment';
+      case 'unclassified_incoming':
+        return 'Incoming payment';
+      case 'unclassified_outgoing':
+        return 'Outgoing payment';
+      default:
+        return 'Payment';
+    }
   }
 
   async function details(txId: string): Promise<Result<TransactionDetails, AppError>> {

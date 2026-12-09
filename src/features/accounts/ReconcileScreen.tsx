@@ -178,7 +178,16 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
         </Text>
         <Text style={type.caption}>{state.data.unclassified} unclassified on this account</Text>
         {state.data.unmatched > 0 ? (
-          <Button label={`Review ${state.data.unmatched} unmatched items`} variant="ghost" onPress={() => navigation.navigate('Review')} />
+          <Button
+            label={`See ${state.data.unmatched} unmatched items`}
+            variant="ghost"
+            onPress={() =>
+              navigation.navigate('MainTabs', {
+                screen: 'Transactions',
+                params: { nonce: Date.now(), filters: { types: ['unclassified_incoming', 'unclassified_outgoing'], accountIds: resolvedAccountId ? [resolvedAccountId] : [], label: 'Unassigned on this account' } },
+              })
+            }
+          />
         ) : null}
         <Button label="Add a missing transaction" variant="ghost" onPress={() => navigation.navigate('AddTransaction', { accountId: resolvedAccountId ?? undefined })} />
         <SelectField

@@ -49,6 +49,7 @@
       "./plugins/withShortCmakePaths",
       "./plugins/withShareIntent",
       "./plugins/withDebugInternet",
+      "./plugins/withAutoCapture",
       [
         "expo-font",
         {

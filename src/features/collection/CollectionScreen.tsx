@@ -28,6 +28,12 @@ const COPY: Record<CollectionSource, { icon: IconName; title: string; body: stri
   },
 };
 
+const NOTIF_UNAVAILABLE_BODY =
+  'Not in this version. Android blocks downloaded apps that read notifications, so automatic capture comes with the Google Play version of Paisa.';
+
+const SMS_AVAILABLE_BODY =
+  "Reads only transaction alerts from your bank's official sender IDs (SBI, HDFC, ICICI, Axis, Kotak and more). Personal messages, promotions and OTPs are dropped without being stored.";
+
 /** S13 / S76 / P-09. Shows real permission status only; no fake "collecting" states (INTEGRATION_LIMITATIONS §5). */
 export function CollectionScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
@@ -37,11 +43,15 @@ export function CollectionScreen() {
   const { state } = useQuery(() => services.catalog.collectionHealth(), ['collection']);
   const [notifGranted, setNotifGranted] = useState<boolean | null>(null);
   const [notifOwnerId, setNotifOwnerId] = useState<string | null>(null);
+  const [smsAvailable, setSmsAvailable] = useState(false);
+  const [notifAvailable, setNotifAvailable] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const checkNativeStatus = useCallback(() => {
     void paisaAndroid.isNotificationAccessEnabled().then(setNotifGranted);
     void paisaAndroid.getNotificationOwnerUserId().then(setNotifOwnerId);
+    void paisaAndroid.isSmsCaptureAvailable().then(setSmsAvailable);
+    void paisaAndroid.isNotificationCaptureAvailable().then(setNotifAvailable);
   }, []);
 
   useEffect(() => {
@@ -70,10 +80,15 @@ export function CollectionScreen() {
         <SkeletonRows count={3} />
       ) : (
         state.data.map((h) => {
-          const c = COPY[h.source];
-          const isNotif = h.source === 'notification';
-          const unavailable = h.permissionState === 'unavailable' && !isNotif;
-          const ownedByOtherProfile = Boolean(isNotif && notifOwnerId && currentUserId && notifOwnerId !== currentUserId);
+          const isNotif = h.source === 'notification' && notifAvailable;
+          const smsLive = h.source === 'sms' && smsAvailable;
+          const c = smsLive
+            ? { ...COPY.sms, body: SMS_AVAILABLE_BODY }
+            : h.source === 'notification' && !notifAvailable
+              ? { ...COPY.notification, body: NOTIF_UNAVAILABLE_BODY }
+              : COPY[h.source];
+          const unavailable = h.source === 'notification' ? !notifAvailable : h.permissionState === 'unavailable' && !smsLive;
+          const ownedByOtherProfile = Boolean((isNotif || smsLive) && notifOwnerId && currentUserId && notifOwnerId !== currentUserId);
           return (
             <Card key={h.source} style={{ gap: space.sm }}>
               <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'flex-start' }}>
@@ -116,7 +131,7 @@ export function CollectionScreen() {
           );
         })
       )}
-      <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence waits in the Review Centre for your decision." />
+      <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence becomes a transaction with an `Unassigned` badge in the main Transactions list — tap it to add an account or category." />
     </Screen>
   );
 }

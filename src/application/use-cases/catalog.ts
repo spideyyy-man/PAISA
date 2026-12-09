@@ -105,14 +105,20 @@ export function catalogUseCases(ctx: VaultContext) {
   }
 
   async function setCollectionEnabled(source: CollectionSource, enabled: boolean): Promise<Result<void, AppError>> {
-    if (source === 'sms' || source === 'account_aggregator')
+    // Builds differ: link builds have no notification listener, and only approved Play builds have SMS.
+    const unavailable =
+      source === 'account_aggregator' ||
+      (enabled && source === 'sms' && !(await paisaAndroid.isSmsCaptureAvailable())) ||
+      (enabled && source === 'notification' && !(await paisaAndroid.isNotificationCaptureAvailable()));
+    if (unavailable)
       return err({
         code: 'feature_unavailable',
-        feature: source === 'sms' ? 'SMS collection' : 'Bank connectivity (Account Aggregator)',
+        feature: source === 'sms' ? 'SMS collection' : source === 'notification' ? 'Payment app notifications' : 'Bank connectivity (Account Aggregator)',
         phase: 2,
-        message: 'This source is not available. See Collection preferences for why.',
+        message: 'This source is not available in this version. See Collection preferences for why.',
       });
-    if (source === 'notification') {
+    // Notifications and SMS share one native spool, so both belong to the same profile.
+    if (source === 'notification' || source === 'sms') {
       const activeUserId = ctx.userId?.trim() || null;
       const currentOwner = await paisaAndroid.getNotificationOwnerUserId();
       if (enabled) {
@@ -120,14 +126,24 @@ export function catalogUseCases(ctx: VaultContext) {
           return err({
             code: 'conflict',
             kind: 'duplicate_name',
-            message: 'Payment app notifications are already active for another profile on this phone. Turn them off there first so notifications never mix.',
+            message: 'Automatic capture is already active for another profile on this phone. Turn it off there first so records never mix.',
+          });
+        }
+        if (source === 'sms' && !(await paisaAndroid.requestSmsPermission())) {
+          return err({
+            code: 'feature_unavailable',
+            feature: 'SMS collection',
+            phase: 2,
+            message: 'Android did not allow SMS access. If it says this is a restricted setting, open Settings → Apps → Paisa, tap ⋮, choose "Allow restricted settings", then try again.',
           });
         }
         if (activeUserId) {
           await paisaAndroid.setNotificationOwnerUserId(activeUserId);
         }
       } else if (activeUserId && currentOwner === activeUserId) {
-        await paisaAndroid.setNotificationOwnerUserId(null);
+        const other = source === 'sms' ? 'notification' : 'sms';
+        const otherOn = (await repos.collection.list()).some((h) => h.source === other && h.enabled);
+        if (!otherOn) await paisaAndroid.setNotificationOwnerUserId(null);
       }
     }
     await repos.collection.setEnabled(source, enabled, clock.now());

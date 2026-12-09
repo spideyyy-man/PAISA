@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
 export type NativeNotificationEvent = {
@@ -10,6 +10,9 @@ export type NativeNotificationEvent = {
   parserVersion: string;
 };
 
+/** Spooled SMS carry `sms:<sender>` in packageName; keep in step with NotificationSpool.SMS_PREFIX. */
+export const SMS_SPOOL_PREFIX = 'sms:';
+
 export type NativeSharePayload = {
   kind: 'text' | 'image';
   mimeType: string;
@@ -17,6 +20,32 @@ export type NativeSharePayload = {
   fileUri: string | null;
   fileSizeBytes: number | null;
   receivedAt: number;
+};
+
+/** Compact label of how a transaction was captured. Drives the user-facing notification copy. */
+export type TrackerSource =
+  | 'manual'
+  | 'csv_import'
+  | 'sms'
+  | 'notification'
+  | 'share_intent'
+  | 'account_aggregator'
+  | 'system';
+
+export type NativeTrackedEvent = {
+  /** Persistent transaction ID — used for deep-linking, deduplication, and as the notification tag. */
+  transactionId: string;
+  /** ₹-formatted display string (already localised), e.g. "450.00" (the Kotlin adds the symbol). */
+  amountDisplay: string;
+  /** 'debit' or 'credit', matches the sign the user sees on the row. */
+  direction: 'debit' | 'credit';
+  /** Merchant / description / "Payment" / "Income"]. */
+  merchant: string;
+  /** Owning account label, or null when the transaction is unassigned. */
+  accountName: string | null;
+  source: TrackerSource;
+  /** When the capture was uncertain (unclassified / optional fields incomplete). */
+  needsAttention: boolean;
 };
 
 type NativeModuleShape = {
@@ -32,6 +61,16 @@ type NativeModuleShape = {
   scheduleDailyReminder(hour: number, minute: number, enabled: boolean, title: string, body: string, skipDate: string | null): Promise<boolean>;
   cancelDailyReminder(): Promise<void>;
   areNotificationsEnabled(): Promise<boolean>;
+  isNotificationCaptureAvailable(): Promise<boolean>;
+  isSmsCaptureAvailable(): Promise<boolean>;
+  /** Fired only after a transaction has been durably persisted in SQLCipher. */
+  showTransactionTracked(event: NativeTrackedEvent): Promise<boolean>;
+  /** No-op if no matching notification is visible. */
+  cancelTransactionTracked(transactionId: string): Promise<void>;
+  /** Whether the app can post notifications at all (denied → returns false; quiet channel returns true). */
+  canNotifyUser(): Promise<boolean>;
+  /** Reads the tx id carried by a notification tap and clears it. JS reads this on AppState→active. */
+  consumePendingTransaction(): Promise<string | null>;
 };
 
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<NativeModuleShape>('PaisaAndroid') : null;
@@ -61,4 +100,41 @@ export const paisaAndroid = {
     if (native) await native.cancelDailyReminder();
   },
   areNotificationsEnabled: async (): Promise<boolean> => (native ? native.areNotificationsEnabled() : false),
+  /** False in link builds (PAISA_CHANNEL=link), which leave the notification listener out. */
+  isNotificationCaptureAvailable: async (): Promise<boolean> => (native ? native.isNotificationCaptureAvailable() : false),
+  /** True only in Play builds made with PAISA_SMS=1, once Google approves the SMS declaration. */
+  isSmsCaptureAvailable: async (): Promise<boolean> => (native ? native.isSmsCaptureAvailable() : false),
+  requestSmsPermission: async (): Promise<boolean> =>
+    native ? (await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS)) === PermissionsAndroid.RESULTS.GRANTED : false,
+  showTransactionTracked: async (event: NativeTrackedEvent): Promise<boolean> =>
+    native ? native.showTransactionTracked(event) : false,
+  cancelTransactionTracked: async (transactionId: string): Promise<void> => {
+    if (native) await native.cancelTransactionTracked(transactionId);
+  },
+  canNotifyUser: async (): Promise<boolean> => (native ? native.canNotifyUser() : false),
+  consumePendingTransaction: async (): Promise<string | null> =>
+    native ? native.consumePendingTransaction() : null,
+};
+
+export function isTrackerSource(value: string): value is TrackerSource {
+  return (
+    value === 'manual' ||
+    value === 'csv_import' ||
+    value === 'sms' ||
+    value === 'notification' ||
+    value === 'share_intent' ||
+    value === 'account_aggregator' ||
+    value === 'system'
+  );
+}
+
+/** Human-readable copy that matches how the source label was actually saved in the database. */
+export const TRACKER_SOURCE_LABEL: Record<TrackerSource, string> = {
+  manual: 'Added manually',
+  csv_import: 'Added from statement import',
+  sms: 'Tracked from bank SMS',
+  notification: 'Tracked from payment notification',
+  share_intent: 'Added from shared receipt',
+  account_aggregator: 'Tracked from bank connection',
+  system: 'Added automatically',
 };

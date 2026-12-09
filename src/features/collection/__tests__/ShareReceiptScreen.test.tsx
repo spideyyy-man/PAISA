@@ -90,7 +90,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
 
-    expect(await screen.findByText(/Review the date and details below before saving\./)).toBeTruthy();
+    expect(await screen.findByText(/Confirm the date and details below, then save\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Receipt date: 15 Nov 2026. Change' })).toBeTruthy();
 
     // Enforce input maxLengths and 6-line OCR preview truncation
@@ -103,7 +103,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     expect(await screen.findByRole('button', { name: 'Receipt date: 12 Nov 2026. Change' })).toBeTruthy();
 
     // Select HDFC Savings account so transaction is created immediately
-    await fireEvent.press(screen.getByRole('button', { name: /Account \(optional/ }));
+    await fireEvent.press(screen.getByRole('button', { name: /^Account:/ }));
     await fireEvent.press(await screen.findByRole('button', { name: 'HDFC Savings' }));
 
     await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
@@ -166,7 +166,8 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     get.mockResolvedValue(share('Paid ₹90 to Cafe\n15 Nov 2026\nCompleted'));
     const second = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={route} />);
     await fireEvent.press(await screen.findByRole('button', { name: 'Save receipt' }));
-    expect(await screen.findByText(/Saved to Review Centre\. No transaction yet/)).toBeTruthy();
+    expect(await screen.findByText('Saved — needs an account')).toBeTruthy();
+    expect(await screen.findByText(/Pick an account from Transactions\./)).toBeTruthy();
     await second.unmount();
   });
 
@@ -195,10 +196,10 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
 
     expect(
-      await screen.findByText('Receipt status appears failed. Verify before saving — non-completed items do not change confirmed balances.'),
+      await screen.findByText('Receipt status appears failed. Non-completed items do not change confirmed balances.'),
     ).toBeTruthy();
 
-    await fireEvent.press(screen.getByRole('button', { name: /Account \(optional/ }));
+    await fireEvent.press(screen.getByRole('button', { name: /^Account:/ }));
     await fireEvent.press(await screen.findByRole('button', { name: 'SBI Savings' }));
     await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
 

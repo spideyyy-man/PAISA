@@ -247,7 +247,21 @@ export function ImportStatementScreen({ navigation, route }: AppScreen<'ImportSt
       <Screen
         footer={
           <>
-            {committed.reviewCount > 0 ? <Button label="Open Review Centre" icon="list-checks" onPress={() => navigation.replace('Review')} /> : null}
+            {committed.reviewCount > 0 ? (
+              <Button
+                label="Open transactions needing attention"
+                icon="list-checks"
+                onPress={() =>
+                  navigation.navigate('MainTabs', {
+                    screen: 'Transactions',
+                    params: {
+                      nonce: nextNonce(),
+                      filters: { types: ['unclassified_incoming', 'unclassified_outgoing'], accountIds: [committed.accountId], label: 'Needs your attention' },
+                    },
+                  })
+                }
+              />
+            ) : null}
             <Button
               label="View transactions"
               variant={committed.reviewCount > 0 ? 'secondary' : 'primary'}
@@ -262,7 +276,7 @@ export function ImportStatementScreen({ navigation, route }: AppScreen<'ImportSt
         <Card style={styles.summaryCard}>
           <ListRow icon="plus" title={`${committed.createdCount} new transaction${committed.createdCount === 1 ? '' : 's'} created`} detail="Categorised as Uncategorised until you edit them" />
           <ListRow icon="check" title={`${committed.linkedCount} exact match${committed.linkedCount === 1 ? '' : 'es'} linked`} detail="Matched by reference, amount and account" />
-          <ListRow icon="circle-help" title={`${committed.reviewCount} sent to Review Centre`} detail="Possible duplicates or items waiting for your decision" />
+          <ListRow icon="circle-help" title={`${committed.reviewCount} appear in Transactions as Unassigned`} detail="Tap them to assign an account or category" />
           {committed.duplicateCount > 0 ? <ListRow icon="copy" title={`${committed.duplicateCount} already imported`} detail="Skipped automatically so re-imports never double count" /> : null}
         </Card>
       </Screen>

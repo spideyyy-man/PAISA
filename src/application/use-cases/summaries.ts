@@ -39,6 +39,21 @@ export type AnalyticsResult = {
   accounts: { accountId: string; name: string; inflow: Paise; outflow: Paise; count: number }[];
 };
 
+export type ReportDay = { date: LocalDate; amount: Paise; records: TransactionListItem[] };
+
+export type CategoryReport = {
+  total: Paise;
+  /** Newest first. A day with only pending or failed records has amount 0. */
+  days: ReportDay[];
+  /** Among days with an amount above zero; `lowest` needs at least two of them. */
+  highest: LocalDate | null;
+  lowest: LocalDate | null;
+  truncated: boolean;
+};
+
+// shortcut: one unpaged list per period, page it if a month ever holds more records than this
+const REPORT_LIMIT = 1000;
+
 /** The equally long period that ends the day before `range` starts. Whole months map to whole months. */
 export function previousRange(range: LocalDateRange): LocalDateRange {
   if (range.start === startOfMonth(range.start) && range.end === monthRange(range.end).end) {
@@ -126,6 +141,32 @@ export function summaryUseCases(ctx: VaultContext) {
     });
   }
 
+  /** Day-by-day totals and records for all spending (`categoryId` null), or one expense or income category. */
+  async function categoryReport(range: LocalDateRange, categoryId: string | null): Promise<CategoryReport> {
+    const income = categoryId ? (await repos.categories.findById(categoryId))?.kind === 'income' : false;
+    const [rows, found] = await Promise.all([
+      repos.transactions.metricRows(range),
+      transactions.search({ range, types: income ? ['income'] : ['expense', 'refund'], categoryIds: categoryId ? [categoryId] : undefined }, null, REPORT_LIMIT),
+    ]);
+    // Amounts come from the metric rows, so they stay right even if the record list is cut off.
+    const sum = (subset: typeof rows) => {
+      const byCategory = (income ? categoryIncome : categorySpend)(subset);
+      return (categoryId ? (byCategory.get(categoryId) ?? 0) : [...byCategory.values()].reduce((s, v) => s + v, 0)) as Paise;
+    };
+    const days = [...new Set(found.items.map((t) => t.localDate))]
+      .sort()
+      .reverse()
+      .map((date) => ({ date, amount: sum(rows.filter((r) => r.localDate === date)), records: found.items.filter((t) => t.localDate === date) }));
+    const ranked = days.filter((d) => d.amount > 0).sort((a, b) => b.amount - a.amount);
+    return {
+      total: sum(rows),
+      days,
+      highest: ranked[0]?.date ?? null,
+      lowest: ranked.length > 1 ? ranked[ranked.length - 1]!.date : null,
+      truncated: found.nextCursor !== null,
+    };
+  }
+
   /** "This month", "Last 3 months"… resolved against today in the user's timezone. */
   function presetRange(preset: 'month' | 'last_month' | '3m' | '6m' | '12m', anchor: LocalDate = today()): LocalDateRange {
     if (preset === 'month') return monthRange(anchor);
@@ -134,5 +175,5 @@ export function summaryUseCases(ctx: VaultContext) {
     return { start: addMonths(anchor, -(n - 1)), end: monthRange(anchor).end };
   }
 
-  return { dashboard, periodSummary, analytics, presetRange, today };
+  return { dashboard, periodSummary, analytics, categoryReport, presetRange, today };
 }

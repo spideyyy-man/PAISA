@@ -50,7 +50,7 @@ export type AppStackParams = {
   AccountDetails: { id: string };
   AccountForm: { id?: string } | undefined;
   Notifications: undefined;
-  Review: undefined;
+  CategoryReport: undefined;
   UnmatchedReview: undefined;
   DuplicateReview: undefined;
   ImportStatement: { accountId?: string } | undefined;

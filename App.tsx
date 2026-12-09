@@ -7,14 +7,15 @@ import { RootNavigator } from './src/app/navigation/RootNavigator';
 import { boot, watchAppState } from './src/app/sessionController';
 import Constants from 'expo-constants';
 import { expoFiles, expoScreenSecurity } from './src/platform/expoFiles';
-import { deviceClock, expoDatabaseOpener, expoIds, expoSecureStore } from './src/platform/expoPlatform';
+import { deviceClock, expoDatabaseOpener, expoIds, expoSecureStore, expoTracker } from './src/platform/expoPlatform';
 
 /** Composition root: the only place that wires real device adapters (ARCHITECTURE §4). */
 export default function App() {
   useEffect(() => {
     void boot({
       opener: expoDatabaseOpener, crypto: nativeCrypto, secureStore: expoSecureStore, clock: deviceClock, ids: expoIds,
-      files: expoFiles, screen: expoScreenSecurity, appVersion: Constants.expoConfig?.version ?? '1.0.0',
+      files: expoFiles, screen: expoScreenSecurity, tracker: expoTracker,
+      appVersion: Constants.expoConfig?.version ?? '1.0.0',
     });
     return watchAppState();
   }, []);

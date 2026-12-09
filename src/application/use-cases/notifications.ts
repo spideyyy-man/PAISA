@@ -5,7 +5,8 @@ export type AppNotification = {
   tone: 'warning' | 'danger' | 'info';
   title: string;
   body: string;
-  target: 'Review' | 'Settings/CollectionHealth' | 'Main/Accounts' | 'Backup';
+  /** Where tapping the row takes the user. Plain Routes names that already exist in the navigator. */
+  target: 'Transactions/Unassigned' | 'ReconcileAccount' | 'Settings/CollectionHealth' | 'Main/Accounts' | 'Backup';
 };
 
 export const BACKUP_REMINDER_DAYS = 30;
@@ -22,7 +23,13 @@ export function notificationUseCases(ctx: VaultContext) {
     const out: AppNotification[] = [];
     const reviewTotal = counts.unmatchedEvidence + counts.openDuplicates + counts.transactionsNeedingReview;
     if (reviewTotal > 0)
-      out.push({ id: 'review', tone: 'warning', title: `${reviewTotal} item${reviewTotal === 1 ? '' : 's'} to review`, body: 'Transactions with an unknown status or possible duplicates need your decision.', target: 'Review' });
+      out.push({
+        id: 'review',
+        tone: 'warning',
+        title: `${reviewTotal} transaction${reviewTotal === 1 ? '' : 's'} need your attention`,
+        body: `Open Transactions and tap the ${reviewTotal === 1 ? 'row' : 'rows'} marked Unassigned or Needs review to finish them.`,
+        target: 'Transactions/Unassigned',
+      });
     if (counts.reconciliationDifferences > 0)
       out.push({ id: 'recon', tone: 'warning', title: 'Balance difference found', body: `${counts.reconciliationDifferences} account${counts.reconciliationDifferences === 1 ? ' has' : 's have'} a statement difference to resolve.`, target: 'Main/Accounts' });
     for (const h of health)
