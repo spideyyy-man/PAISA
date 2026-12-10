@@ -131,9 +131,7 @@ export function reminderUseCases(ctx: VaultContext) {
     const notifOn = Boolean(health.find((h) => h.source === 'notification')?.enabled) && (await paisaAndroid.isNotificationAccessEnabled());
     if (!notifOn && !smsOn) return 0;
 
-    const ownerUserId = await paisaAndroid.getNotificationOwnerUserId();
-    if (!ownerUserId || ownerUserId !== activeUserId) return 0;
-
+    // Native queues are per profile and sealed to it, so this reads only events captured for this user.
     const items = await paisaAndroid.drainNotificationSpool(activeUserId);
     if (!items.length) return 0;
     const acked: string[] = [];

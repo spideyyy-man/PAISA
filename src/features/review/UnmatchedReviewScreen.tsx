@@ -114,22 +114,22 @@ export function UnmatchedReviewScreen({ navigation }: AppScreen<'UnmatchedReview
 
   return (
     <Screen>
-      <ScreenHeader title="Unmatched items" onBack={navigation.goBack} />
+      <ScreenHeader title="Unassigned" onBack={navigation.goBack} />
       <Text style={[type.body, { color: colors.grey }]}>
-        Statement rows that did not match an existing transaction wait here. Choose whether to create a transaction, link to an existing entry, or ignore.
+        Captured payments and statement rows that are not in any balance yet. Confirm the account (or create the transaction), link to an existing entry, or ignore it.
       </Text>
       {error ? <Banner tone="danger" text={error} /> : null}
       {state.status === 'loading' ? <SkeletonRows count={4} /> : null}
       {state.status === 'error' ? <ErrorState message={state.message} onRetry={refetch} /> : null}
       {state.status === 'ready' && state.data.items.length === 0 ? (
-        <EmptyState icon="circle-check" title="No unmatched items" body="Every imported statement row has been placed or resolved." />
+        <EmptyState icon="circle-check" title="Nothing unassigned" body="Every captured payment and statement row has been placed or resolved." />
       ) : null}
       {state.status === 'ready'
         ? state.data.items.map((e) => (
             <Card key={e.id} style={styles.card}>
               <View style={styles.rowTop}>
                 <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={type.bodyMedium}>{e.merchant ?? 'Statement entry'}</Text>
+                  <Text style={type.bodyMedium}>{e.merchant ?? (e.source === 'csv_import' ? 'Statement entry' : 'Captured payment')}</Text>
                   <Text style={type.caption}>
                     {e.localDate ? formatLocalDate(e.localDate) : 'Unknown date'} · {e.accountName}
                     {e.reference ? ` · Ref ${e.reference}` : ''}

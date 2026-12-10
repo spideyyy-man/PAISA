@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react-native';
 import { useSession } from '../../../app/state/session';
 import { fakeNavigation, renderUi } from '../../../../test/renderUi';
 import { makeVault, when } from '../../../../test/vaultHarness';
-import { HomeScreen } from '../HomeScreen';
+import { captureStatusRow, HomeScreen } from '../HomeScreen';
 
 async function mount() {
   const v = await makeVault();
@@ -39,5 +39,16 @@ describe('HomeScreen (P-17)', () => {
     expect(screen.queryByText('₹2,450')).toBeNull();
     expect(screen.getByText('Swiggy')).toBeTruthy();
     expect(screen.getByText('Cash withdrawal')).toBeTruthy();
+  });
+});
+
+describe('captureStatusRow', () => {
+  it('never says a source is on from capability or permission alone', () => {
+    expect(captureStatusRow('bell', 'Payment alerts', { enabled: false, lastSuccessAt: null }, true)).toEqual({ icon: 'bell', live: false, text: 'Payment alerts: off' });
+    expect(captureStatusRow('bell', 'Payment alerts', { enabled: true, lastSuccessAt: null }, false).live).toBe(false);
+    expect(captureStatusRow('bell', 'Payment alerts', { enabled: true, lastSuccessAt: null }, false).text).toMatch(/Android access is missing/);
+    expect(captureStatusRow('bell', 'Payment alerts', { enabled: true, lastSuccessAt: null }, true).text).toBe('Payment alerts: on · nothing captured yet');
+    expect(captureStatusRow('message-square', 'Bank SMS', { enabled: true, lastSuccessAt: Date.parse('2026-11-20T06:30:00Z') }, true).text).toMatch(/^Bank SMS: on · last captured /);
+    expect(captureStatusRow('message-square', 'Bank SMS', undefined, true).live).toBe(false);
   });
 });

@@ -214,4 +214,47 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     expect(bal.ok && bal.value.accounts[0]!.calculated).toBe(200000);
     await u.unmount();
   });
+  it('never defaults an unknown direction to debit, and keeps an unknown status unconfirmed', async () => {
+    const { v, nav } = await mountVault();
+    const acc = await v.accounts.create({ name: 'SBI', kind: 'savings', last4: '4444', openingBalance: 100000, openingBalanceDate: '2026-11-01' });
+    if (!acc.ok) throw new Error('setup');
+    const ingestSpy = jest.spyOn(v.ingestion, 'ingestObservation');
+    jest.spyOn(paisaAndroid, 'getPendingShare').mockResolvedValue({ kind: 'text', mimeType: 'text/plain', text: 'Transaction details\n₹300.00\nA/c XX4444', fileUri: null, fileSizeBytes: 40, receivedAt: Date.now() });
+    jest.spyOn(paisaAndroid, 'clearPendingShare').mockResolvedValue();
+    const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
+
+    expect(await screen.findByText(/Could not tell whether money went out or came in/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
+    expect(await screen.findByText('Choose whether money went out or came in.')).toBeTruthy();
+    expect(ingestSpy).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByRole('button', { name: /^Direction:/ }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Money out (Debit)' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
+    await waitFor(async () => {
+      const list = await v.ingestion.listUnclassified();
+      expect(list).toHaveLength(1);
+      expect(list[0]!.status).toBe('unknown');
+    });
+    expect(await screen.findByText(/Saved to SBI\./)).toBeTruthy();
+    await u.unmount();
+  });
+
+  it('reports a failed classification instead of claiming success', async () => {
+    const { v, nav } = await mountVault();
+    const acc = await v.accounts.create({ name: 'SBI', kind: 'savings', last4: '5555', openingBalance: 100000, openingBalanceDate: '2026-11-01' });
+    if (!acc.ok) throw new Error('setup');
+    jest.spyOn(v.ingestion, 'classifyTransaction').mockResolvedValue({ ok: false, error: { code: 'invariant', rule: 'category.kind', message: 'Choose an active expense category.' } } as never);
+    jest.spyOn(paisaAndroid, 'getPendingShare').mockResolvedValue({ kind: 'text', mimeType: 'text/plain', text: 'Paid ₹120.00 to Bakery\n15 Nov 2026\nA/c XX5555\nCompleted', fileUri: null, fileSizeBytes: 60, receivedAt: Date.now() });
+    jest.spyOn(paisaAndroid, 'clearPendingShare').mockResolvedValue();
+    const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
+
+    await fireEvent.press(await screen.findByRole('button', { name: /^Category \(optional\):/ }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Food & Dining' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Save & classify' }));
+    expect(await screen.findByText('Saved, but not classified')).toBeTruthy();
+    expect(await screen.findByText(/Choose an active expense category\./)).toBeTruthy();
+    expect(await v.ingestion.listUnclassified()).toHaveLength(1);
+    await u.unmount();
+  });
 });

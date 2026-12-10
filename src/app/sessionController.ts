@@ -72,6 +72,7 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
     let activeOwner = ownerId;
     if (activeOwner && allUsers.length > 0 && !allUsers.some((u) => u.id === activeOwner)) {
       await paisaAndroid.setNotificationOwnerUserId(null).catch(() => undefined);
+      await paisaAndroid.purgeNotificationSpool(activeOwner).catch(() => undefined);
       activeOwner = null;
     }
     if (!activeOwner && allUsers.length <= 1 && collection.some((c) => (c.source === 'notification' || c.source === 'sms') && c.enabled)) {
@@ -235,6 +236,7 @@ export async function deleteMyData(password: string): Promise<Result<void, AppEr
   if (currentOwner === deletedUserId) {
     await paisaAndroid.setNotificationOwnerUserId(null).catch(() => undefined);
   }
+  await paisaAndroid.purgeNotificationSpool(deletedUserId).catch(() => undefined);
   await platform?.screen.setBlocked(false).catch(() => undefined);
   useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: null });
   return ok(undefined);

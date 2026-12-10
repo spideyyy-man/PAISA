@@ -131,7 +131,7 @@ export function CollectionScreen() {
           );
         })
       )}
-      <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence becomes a transaction with an `Unassigned` badge in the main Transactions list — tap it to add an account or category." />
+      <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence is kept and listed as Unassigned at the top of Transactions. It does not count in any balance until you pick an account." />
     </Screen>
   );
 }

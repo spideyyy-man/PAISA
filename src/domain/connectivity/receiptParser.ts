@@ -2,7 +2,7 @@ import { isLocalDate, type LocalDate } from '../dates/localDate';
 import { parsePaise, type Paise } from '../money/paise';
 import { normalizeReference, type TxStatus } from '../transactions/transaction';
 
-export const RECEIPT_PARSER_VERSION = 'receipt-2';
+export const RECEIPT_PARSER_VERSION = 'receipt-3';
 export const MAX_SHARE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const ALLOWED_SHARE_MIME_TYPES = [
@@ -198,6 +198,50 @@ function scanReceiptAmounts(promoCleanedText: string): { amountPaise: Paise | nu
   return { amountPaise, ambiguousAmount };
 }
 
+const CREDIT_WORD_RE = /\b(received|credited|refund|refunded|cashback|deposited)\b/i;
+const DEBIT_WORD_RE = /\b(paid|sent|debited|payment\s+(?:to|of)|transferred)\b/i;
+/** Clauses about a reward riding along with the payment ("₹10 cashback credited") are not the payment itself. */
+const REWARD_CLAUSE_RE = /\b(cashback|reward|rewards|scratch|coins?|points?|voucher)\b/i;
+
+const clausesOf = (text: string) => text.split(/[\r\n!?;]+|(?<!\brs)\.\s+/i).filter((c) => c.trim());
+/** Clauses of the original text that describe the payment itself: no reward talk, no promotional offer. */
+const paymentClausesOf = (text: string) =>
+  clausesOf(text).filter((c) => !REWARD_CLAUSE_RE.test(c) && !(PROMO_OFFER_TRIGGER_RE.test(c) && PROMO_REWARD_NOUN_RE.test(c)));
+
+function clauseHasAmount(clause: string, amount: Paise): boolean {
+  CURRENCY_CANDIDATE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CURRENCY_CANDIDATE_RE.exec(clause)) !== null) {
+    const p = parsePaise(m[3] ?? '');
+    if (p.ok && p.value === amount) return true;
+  }
+  return false;
+}
+
+/**
+ * Direction of the primary payment, or null when it cannot be told apart. Reward/cashback clauses only
+ * decide when nothing else does (a pure cashback receipt); when both directions remain, the clause that
+ * carries the chosen amount decides, and if it is unclear too the user must choose.
+ */
+function detectDirection(text: string, promoStripped: string, amount: Paise | null): 'debit' | 'credit' | null {
+  const sign = (c: string) => ({ debit: DEBIT_WORD_RE.test(c), credit: CREDIT_WORD_RE.test(c) });
+  const primary = paymentClausesOf(text);
+  const pick = (list: string[]) => {
+    const debit = list.some((c) => sign(c).debit);
+    const credit = list.some((c) => sign(c).credit);
+    return debit === credit ? (debit ? 'both' : 'none') : debit ? 'debit' : 'credit';
+  };
+  const main = pick(primary);
+  if (main === 'debit' || main === 'credit') return main;
+  if (main === 'both') {
+    if (amount === null) return null;
+    const own = pick(primary.filter((c) => clauseHasAmount(c, amount)));
+    return own === 'debit' || own === 'credit' ? own : null;
+  }
+  const rewardOnly = pick(clausesOf(promoStripped));
+  return rewardOnly === 'debit' || rewardOnly === 'credit' ? rewardOnly : null;
+}
+
 /** Deterministic parser for shared payment receipt text or OCR output. */
 export function parseReceiptText(rawText: string): ParsedReceipt {
   const text = rawText.replace(/[\u00A0\u202F]/g, ' ').trim();
@@ -218,17 +262,16 @@ export function parseReceiptText(rawText: string): ParsedReceipt {
   const promoStripped = stripPromoClauses(text);
   const { amountPaise, ambiguousAmount } = scanReceiptAmounts(promoStripped);
 
-  const lowPromoStripped = promoStripped.toLowerCase();
-  let direction: 'debit' | 'credit' | null = null;
-  if (/\b(received|credited|refund|refunded|cashback|deposited)\b/.test(lowPromoStripped)) direction = 'credit';
-  else if (/\b(paid|sent|debited|completed|payment\s+(?:to|of)|transferred)\b/.test(lowPromoStripped)) direction = 'debit';
+  const direction = detectDirection(text, promoStripped, amountPaise);
 
+  // Failure words are read from the full text (conservative); completion only from non-promo, non-reward clauses.
   const lowFull = text.toLowerCase();
+  const paymentText = paymentClausesOf(text).join('\n').toLowerCase();
   let status: TxStatus = 'unknown';
   if (/\b(failed|failure|declined|unsuccessful|could\s+not\s+be\s+completed|expired)\b/.test(lowFull)) status = 'failed';
   else if (/\b(reversed|reversal)\b/.test(lowFull)) status = 'reversed';
   else if (/\b(pending|processing|awaiting|initiated)\b/.test(lowFull)) status = 'pending';
-  else if (/\b(completed|successful|success|paid|received|debited|credited|sent)\b/.test(lowFull)) status = 'completed';
+  else if (/\b(completed|successful|success|paid|received|debited|credited|sent)\b/.test(paymentText)) status = 'completed';
 
   let confidence = 10;
   if (amountPaise) confidence += 35;

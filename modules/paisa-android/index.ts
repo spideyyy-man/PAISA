@@ -10,6 +10,9 @@ export type NativeNotificationEvent = {
   parserVersion: string;
 };
 
+/** Counts only: queued events, quarantined unreadable records, events refused while the queue was full. */
+export type NativeSpoolHealth = { pending: number; quarantined: number; overflowDropped: number };
+
 /** Spooled SMS carry `sms:<sender>` in packageName; keep in step with NotificationSpool.SMS_PREFIX. */
 export const SMS_SPOOL_PREFIX = 'sms:';
 
@@ -55,6 +58,8 @@ type NativeModuleShape = {
   setNotificationOwnerUserId(userId: string | null): Promise<void>;
   drainNotificationSpool(userId: string): Promise<NativeNotificationEvent[]>;
   acknowledgeNotificationSpool(userId: string, eventIds: string[]): Promise<void>;
+  getNotificationSpoolHealth(userId: string): Promise<NativeSpoolHealth | null>;
+  purgeNotificationSpool(userId: string): Promise<void>;
   getPendingShare(): Promise<NativeSharePayload | null>;
   clearPendingShare(): Promise<void>;
   recognizeTextFromImage(uri: string): Promise<string>;
@@ -87,6 +92,11 @@ export const paisaAndroid = {
     native && userId.trim() ? native.drainNotificationSpool(userId) : [],
   acknowledgeNotificationSpool: async (userId: string, eventIds: string[]): Promise<void> => {
     if (native && userId.trim() && eventIds.length > 0) await native.acknowledgeNotificationSpool(userId, eventIds);
+  },
+  getNotificationSpoolHealth: async (userId: string): Promise<NativeSpoolHealth | null> =>
+    native && userId.trim() ? native.getNotificationSpoolHealth(userId) : null,
+  purgeNotificationSpool: async (userId: string): Promise<void> => {
+    if (native && userId.trim()) await native.purgeNotificationSpool(userId);
   },
   getPendingShare: async (): Promise<NativeSharePayload | null> => (native ? native.getPendingShare() : null),
   clearPendingShare: async (): Promise<void> => {
