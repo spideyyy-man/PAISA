@@ -66,6 +66,34 @@ describe('receiptParser hardening (PARS-02)', () => {
     expect(reversed.confidence).toBeLessThan(70);
   });
 
+  test('a cashback or reward line never reverses the primary payment direction', () => {
+    const paidWithCashback = parseReceiptText('Paid ₹450.00 to Zomato\nYou received ₹20 cashback\nUTR: 655443322110\n15 Nov 2026');
+    expect(paidWithCashback.direction).toBe('debit');
+    expect(paidWithCashback.amountPaise).toBe(45000);
+
+    const rewardCredited = parseReceiptText('Paid ₹1,200 to Croma. ₹50 cashback credited to your wallet\nUPI Ref: 600011112222');
+    expect(rewardCredited.direction).toBe('debit');
+
+    const pureCashback = parseReceiptText('₹25 cashback credited to your Paytm wallet');
+    expect(pureCashback.direction).toBe('credit');
+  });
+
+  test('conflicting debit and credit words leave direction unknown unless the amount line decides', () => {
+    // Same clause says both: the user must choose
+    expect(parseReceiptText('₹500 debited and credited back\nUTR: 600011113333').direction).toBeNull();
+    // The amount's own line decides
+    const decided = parseReceiptText('Received ₹900 from Priya\nLast payment sent was on 2 Nov\nUTR: 600033334444');
+    expect(decided.direction).toBe('credit');
+    // No direction words at all
+    expect(parseReceiptText('Transaction details\n₹300.00\nUTR: 600055556666').direction).toBeNull();
+  });
+
+  test('promotional text cannot establish completed status', () => {
+    const unknown = parseReceiptText('Transaction details\n₹300.00 to Shop\nGet ₹50 cashback, already credited to 2 lakh users!');
+    expect(unknown.status).toBe('unknown');
+    expect(parseReceiptText('Paid ₹300.00 to Shop').status).toBe('completed');
+  });
+
   test('enforces paise precision, NBSP normalization, overflow rejection, and MAX_SHARE_FILE_BYTES boundary', () => {
     expect(parseReceiptText('Paid ₹\u00A00.01 to Test').amountPaise).toBe(1);
     expect(parseReceiptText('Paid ₹9,999,999,999,999.99 to Treasury').amountPaise).toBe(MAX_PAISE);

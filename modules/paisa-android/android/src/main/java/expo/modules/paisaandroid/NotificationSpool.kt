@@ -42,18 +42,25 @@ data class SpoolRecord(
 class NotificationSpoolStore(
   private val dir: File,
   private val lock: Any = Any(),
+  private val maxLines: Int = MAX_SPOOL_LINES,
   private val keyProvider: () -> SecretKey
 ) {
   companion object {
     const val LEGACY_PLAINTEXT_FILE = "paisa_notification_spool.jsonl"
     const val ENCRYPTED_SPOOL_FILE = "paisa_notification_spool.enc"
     const val OWNER_FILE = "paisa_notification_owner.txt"
-    const val MAX_SPOOL_LINES = 500
+    const val MAX_SPOOL_LINES = 2000
     private const val FRAME_VERSION: Int = 1
     private const val GCM_IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
     private const val MAX_TITLE_CHARS = 512
     private const val MAX_BODY_CHARS = 4096
+
+    /** Per-profile spool file; the name is a hash so the profile id is not written in clear. */
+    fun spoolFileName(ownerUserId: String): String {
+      val digest = MessageDigest.getInstance("SHA-256").digest(ownerUserId.toByteArray(Charsets.UTF_8))
+      return "paisa_notification_spool_${toHex(digest).take(16)}.enc"
+    }
 
     private fun aadForOwner(ownerUserId: String): ByteArray =
       "paisa-spool-v1:$ownerUserId".toByteArray(Charsets.UTF_8)
@@ -178,23 +185,55 @@ class NotificationSpoolStore(
     }
   }
 
-  private fun readValidEntriesUnlocked(ownerUserId: String): List<Pair<String, SpoolRecord>> {
-    val file = File(dir, ENCRYPTED_SPOOL_FILE)
-    if (!file.exists()) return emptyList()
-    return try {
-      file.readLines(Charsets.UTF_8).mapNotNull { line ->
-        val rec = unsealRecord(line, ownerUserId) ?: return@mapNotNull null
-        line.trim() to rec
-      }
-    } catch (_: Exception) {
-      emptyList()
-    }
+  fun spoolFileFor(userId: String): File = File(dir, spoolFileName(userId.trim()))
+  private fun quarantineFileFor(userId: String) = File(dir, spoolFileName(userId.trim()) + ".quarantine")
+  private fun overflowFileFor(userId: String) = File(dir, spoolFileName(userId.trim()) + ".overflow")
+
+  /** The pre-v2 single spool belongs to whoever owned capture when it was written; move it into that owner's file. */
+  private fun migrateSingleSpoolUnlocked() {
+    val single = File(dir, ENCRYPTED_SPOOL_FILE)
+    if (!single.exists()) return
+    val owner = readOwnerUnlocked() ?: return
+    val target = spoolFileFor(owner)
+    if (!target.exists() && single.renameTo(target)) return
+    target.appendText(single.readText(Charsets.UTF_8), Charsets.UTF_8)
+    single.delete()
   }
 
-  /** Write-then-rename, so a crash mid-write cannot truncate events already queued. */
-  private fun replaceSpoolUnlocked(lines: List<String>) {
-    val target = File(dir, ENCRYPTED_SPOOL_FILE)
-    val tmp = File(dir, "$ENCRYPTED_SPOOL_FILE.tmp")
+  private class SpoolContents(val valid: List<Pair<String, SpoolRecord>>, val unreadable: List<String>)
+
+  /** Throws on I/O failure so callers never mistake an unreadable file for an empty queue. */
+  private fun readSpoolUnlocked(userId: String): SpoolContents {
+    val file = spoolFileFor(userId)
+    if (!file.exists()) return SpoolContents(emptyList(), emptyList())
+    val valid = mutableListOf<Pair<String, SpoolRecord>>()
+    val unreadable = mutableListOf<String>()
+    for (line in file.readLines(Charsets.UTF_8)) {
+      val t = line.trim()
+      if (t.isEmpty()) continue
+      val rec = unsealRecord(t, userId)
+      if (rec == null) unreadable.add(t) else valid.add(t to rec)
+    }
+    return SpoolContents(valid, unreadable)
+  }
+
+  /**
+   * Rewrites one owner's queue. Lines that cannot be decrypted are first moved, still sealed, to a
+   * quarantine file so a rewrite never destroys evidence; the queue itself is replaced write-then-rename.
+   */
+  private fun rewriteSpoolUnlocked(userId: String, contents: SpoolContents, lines: List<String>) {
+    if (contents.unreadable.isNotEmpty()) {
+      FileOutputStream(quarantineFileFor(userId), true).use { out ->
+        out.write((contents.unreadable.joinToString("\n") + "\n").toByteArray(Charsets.UTF_8))
+        out.fd.sync()
+      }
+    }
+    val target = spoolFileFor(userId)
+    if (lines.isEmpty()) {
+      if (target.exists()) target.delete()
+      return
+    }
+    val tmp = File(dir, target.name + ".tmp")
     FileOutputStream(tmp).use { out ->
       out.write((lines.joinToString("\n") + "\n").toByteArray(Charsets.UTF_8))
       out.fd.sync()
@@ -206,27 +245,43 @@ class NotificationSpoolStore(
     }
   }
 
+  private fun readCounter(file: File): Int =
+    try { if (file.exists()) file.readText(Charsets.UTF_8).trim().toInt() else 0 } catch (_: Exception) { 0 }
+
+  private fun countLines(file: File): Int =
+    try { if (file.exists()) file.readLines(Charsets.UTF_8).count { it.isNotBlank() } else 0 } catch (_: Exception) { 0 }
+
   fun getOwnerUserId(): String? = synchronized(lock) {
     purgeLegacyPlaintextUnlocked()
     readOwnerUnlocked()
   }
 
+  /**
+   * Changes which profile new events are captured for. Queues are per profile and survive the change,
+   * so events already captured for one profile are never deleted or handed to another.
+   */
   fun setOwnerUserId(userId: String?) {
     synchronized(lock) {
       if (!dir.exists()) dir.mkdirs()
       purgeLegacyPlaintextUnlocked()
+      migrateSingleSpoolUnlocked()
       val next = userId?.trim()?.takeIf { it.isNotEmpty() }
-      val current = readOwnerUnlocked()
-      if (current != next) {
-        val spoolFile = File(dir, ENCRYPTED_SPOOL_FILE)
-        if (spoolFile.exists()) spoolFile.delete()
-      }
       val ownerFile = File(dir, OWNER_FILE)
       if (next == null) {
         if (ownerFile.exists()) ownerFile.delete()
       } else {
         ownerFile.writeText(next, Charsets.UTF_8)
       }
+    }
+  }
+
+  /** Erases one profile's queue, quarantine and counters. Only for profile deletion. */
+  fun purgeOwner(userId: String) {
+    val id = userId.trim()
+    if (id.isEmpty()) return
+    synchronized(lock) {
+      migrateSingleSpoolUnlocked()
+      listOf(spoolFileFor(id), quarantineFileFor(id), overflowFileFor(id)).forEach { if (it.exists()) it.delete() }
     }
   }
 
@@ -240,58 +295,74 @@ class NotificationSpoolStore(
       if (!dir.exists()) dir.mkdirs()
       purgeLegacyPlaintextUnlocked()
       val owner = readOwnerUnlocked() ?: return false
-      val eventId = NotificationSpool.computeEventId(packageName, postedAt, safeTitle, safeBody)
-      val existing = readValidEntriesUnlocked(owner)
-      if (existing.any { it.second.eventId == eventId }) return false
-
-      val record = SpoolRecord(
-        eventId = eventId,
-        packageName = packageName,
-        title = safeTitle,
-        body = safeBody,
-        postedAt = postedAt,
-        parserVersion = "kotlin-nl-2"
-      )
-      val sealedLine = try {
-        sealRecord(record, owner)
+      return try {
+        migrateSingleSpoolUnlocked()
+        val eventId = NotificationSpool.computeEventId(packageName, postedAt, safeTitle, safeBody)
+        val contents = readSpoolUnlocked(owner)
+        if (contents.valid.any { it.second.eventId == eventId }) return false
+        if (contents.valid.size >= maxLines) {
+          // Never evict queued events to make room; count the refusal so the app can report the backlog.
+          val overflow = overflowFileFor(owner)
+          overflow.writeText((readCounter(overflow) + 1).toString(), Charsets.UTF_8)
+          return false
+        }
+        val record = SpoolRecord(eventId, packageName, safeTitle, safeBody, postedAt, "kotlin-nl-2")
+        rewriteSpoolUnlocked(owner, contents, contents.valid.map { it.first } + sealRecord(record, owner))
+        true
       } catch (_: Exception) {
-        return false
+        false
       }
-      val lines = (existing.map { it.first } + sealedLine).let { all ->
-        if (all.size > MAX_SPOOL_LINES) all.takeLast(MAX_SPOOL_LINES) else all
-      }
-      replaceSpoolUnlocked(lines)
-      return true
     }
   }
 
+  /** Reads the caller's own queue; records are sealed to their profile, so no other profile can read them. */
   fun readAll(userId: String): List<Map<String, Any?>> = synchronized(lock) {
     purgeLegacyPlaintextUnlocked()
     val caller = userId.trim()
-    val owner = readOwnerUnlocked() ?: return emptyList()
-    if (caller.isEmpty() || caller != owner) return emptyList()
-    readValidEntriesUnlocked(owner).map { it.second.toMap() }
+    if (caller.isEmpty()) return emptyList()
+    try {
+      migrateSingleSpoolUnlocked()
+      readSpoolUnlocked(caller).valid.map { it.second.toMap() }
+    } catch (_: Exception) {
+      emptyList()
+    }
   }
 
+  /** Removes only acknowledged (durably persisted) events from the caller's own queue. */
   fun acknowledge(userId: String, eventIds: List<String>) {
     if (eventIds.isEmpty()) return
     val idSet = eventIds.toSet()
     synchronized(lock) {
       purgeLegacyPlaintextUnlocked()
       val caller = userId.trim()
-      val owner = readOwnerUnlocked() ?: return
-      if (caller.isEmpty() || caller != owner) return
-      val file = File(dir, ENCRYPTED_SPOOL_FILE)
-      if (!file.exists()) return
-      val kept = readValidEntriesUnlocked(owner)
-        .filter { !idSet.contains(it.second.eventId) }
-        .map { it.first }
-      if (kept.isEmpty()) {
-        file.delete()
-      } else {
-        replaceSpoolUnlocked(kept)
+      if (caller.isEmpty()) return
+      try {
+        migrateSingleSpoolUnlocked()
+        if (!spoolFileFor(caller).exists()) return
+        val contents = readSpoolUnlocked(caller)
+        val kept = contents.valid.filter { !idSet.contains(it.second.eventId) }.map { it.first }
+        rewriteSpoolUnlocked(caller, contents, kept)
+      } catch (_: Exception) {
+        // Leave the queue untouched: unacknowledged events are re-ingested idempotently next time.
       }
     }
+  }
+
+  /** Counts only, never content: queued events, quarantined unreadable lines, events refused while full. */
+  fun health(userId: String): Map<String, Any?> = synchronized(lock) {
+    val caller = userId.trim()
+    if (caller.isEmpty()) return mapOf("pending" to 0, "quarantined" to 0, "overflowDropped" to 0)
+    val pending = try {
+      migrateSingleSpoolUnlocked()
+      readSpoolUnlocked(caller).valid.size
+    } catch (_: Exception) {
+      countLines(spoolFileFor(caller))
+    }
+    mapOf(
+      "pending" to pending,
+      "quarantined" to countLines(quarantineFileFor(caller)),
+      "overflowDropped" to readCounter(overflowFileFor(caller)),
+    )
   }
 }
 
@@ -397,5 +468,11 @@ object NotificationSpool {
 
   fun acknowledge(context: Context, userId: String, eventIds: List<String>) {
     storeFor(context).acknowledge(userId, eventIds)
+  }
+
+  fun health(context: Context, userId: String): Map<String, Any?> = storeFor(context).health(userId)
+
+  fun purgeOwner(context: Context, userId: String) {
+    storeFor(context).purgeOwner(userId)
   }
 }

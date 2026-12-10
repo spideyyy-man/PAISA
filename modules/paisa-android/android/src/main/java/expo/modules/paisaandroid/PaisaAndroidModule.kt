@@ -49,6 +49,16 @@ class PaisaAndroidModule : Module() {
       NotificationSpool.acknowledge(ctx, userId, eventIds)
     }
 
+    AsyncFunction("getNotificationSpoolHealth") { userId: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      NotificationSpool.health(ctx, userId)
+    }
+
+    AsyncFunction("purgeNotificationSpool") { userId: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      NotificationSpool.purgeOwner(ctx, userId)
+    }
+
     AsyncFunction("getPendingShare") {
       val ctx = appContext.reactContext ?: return@AsyncFunction null
       ShareIntentStore.get(ctx)

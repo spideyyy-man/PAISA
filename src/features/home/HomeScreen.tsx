@@ -36,21 +36,23 @@ export function HomeScreen({ navigation }: Props) {
     ['transactions', 'accounts', 'categories', 'collection', 'settings'],
   );
 
-  // Real capture status for the collection card, probed the same way the collection screen does.
-  const [capture, setCapture] = useState<{ sms: boolean; notification: boolean } | null>(null);
+  // Android side of capture status (build support + access granted); the user's opt-in and the last real
+  // capture come from collection_health. Re-probed with the data so a revoked permission shows up.
+  const [capture, setCapture] = useState<{ sms: boolean; notification: boolean; backlogProblem: boolean } | null>(null);
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [sms, notif] = await Promise.all([
+      const [sms, notif, spool] = await Promise.all([
         paisaAndroid.isSmsCaptureAvailable(),
         paisaAndroid.isNotificationCaptureAvailable().then((a) => (a ? paisaAndroid.isNotificationAccessEnabled() : false)),
+        paisaAndroid.getNotificationSpoolHealth(userId).catch(() => null),
       ]);
-      if (!cancelled) setCapture({ sms, notification: notif });
+      if (!cancelled) setCapture({ sms, notification: notif, backlogProblem: Boolean(spool && (spool.quarantined > 0 || spool.overflowDropped > 0)) });
     })().catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [userId, state]);
 
   useEffect(() => {
     const syncNative = () => {
@@ -123,16 +125,9 @@ export function HomeScreen({ navigation }: Props) {
       live: true,
       text: csv?.lastSuccessAt ? `Last statement import ${new Date(csv.lastSuccessAt).toLocaleDateString('en-IN')}` : 'No statements imported',
     },
-    {
-      icon: 'message-square' as const,
-      live: Boolean(capture?.sms),
-      text: capture === null ? 'Bank SMS: checking…' : capture.sms ? 'Bank SMS tracking on' : 'Bank SMS not available',
-    },
-    {
-      icon: 'bell' as const,
-      live: Boolean(capture?.notification),
-      text: capture === null ? 'Payment alerts: checking…' : capture.notification ? 'Payment alerts tracking on' : 'Payment alerts not available',
-    },
+    captureStatusRow('message-square', 'Bank SMS', d.collection.find((c) => c.source === 'sms'), capture?.sms ?? null),
+    captureStatusRow('bell', 'Payment alerts', d.collection.find((c) => c.source === 'notification'), capture?.notification ?? null),
+    ...(capture?.backlogProblem ? [{ icon: 'triangle-alert' as const, live: false, text: 'Some captured alerts could not be queued or read. Open Collection health.' }] : []),
   ];
 
   return (
@@ -241,7 +236,7 @@ export function HomeScreen({ navigation }: Props) {
           <SectionHeader title="Collection" action="Health" onAction={() => navigation.navigate('CollectionHealth')} />
           <Card onPress={() => navigation.navigate('CollectionHealth')} accessibilityLabel="Collection health">
             {collectionRows.map((row) => (
-              <View key={row.icon} style={styles.health}>
+              <View key={row.text} style={styles.health}>
                 <Icon name={row.icon} color={row.live ? colors.lime : colors.disabled} size={20} />
                 <Text style={[type.body, { flex: 1 }, !row.live && { color: colors.grey }]} accessibilityLabel={row.live ? row.text : `${row.text} (not available)`}>
                   {row.text}
@@ -253,6 +248,26 @@ export function HomeScreen({ navigation }: Props) {
       )}
     </Screen>
   );
+}
+
+/**
+ * One collection line. "On" needs all three: the user turned the source on, Android access is granted
+ * (and the build includes it), and it says when a real event last arrived rather than implying one did.
+ */
+export function captureStatusRow(
+  icon: 'message-square' | 'bell',
+  label: string,
+  health: { enabled: boolean; lastSuccessAt: number | null } | undefined,
+  androidReady: boolean | null,
+): { icon: 'message-square' | 'bell'; live: boolean; text: string } {
+  if (!health?.enabled) return { icon, live: false, text: `${label}: off` };
+  if (androidReady === null) return { icon, live: false, text: `${label}: checking…` };
+  if (!androidReady) return { icon, live: false, text: `${label}: turned on, but Android access is missing` };
+  return {
+    icon,
+    live: true,
+    text: health.lastSuccessAt ? `${label}: on · last captured ${new Date(health.lastSuccessAt).toLocaleDateString('en-IN')}` : `${label}: on · nothing captured yet`,
+  };
 }
 
 const styles = StyleSheet.create({

@@ -232,6 +232,8 @@ export function ingestionUseCases(ctx: VaultContext) {
     const dedupeKey = sha256Hex(dedupeBase);
 
     const result = await uow.run(async (r): Promise<IngestionOutcome> => {
+      // "Last captured" on Home/Collection comes from here: a real event reached the vault from this source.
+      if (input.source === 'sms' || input.source === 'notification') await r.collection.recordEvent(input.source, { ok: true }, now);
       if (input.externalEventId && (await r.imports.hasExternalEventId(input.source, input.externalEventId))) {
         return { kind: 'duplicate_ignored', evidenceId: null };
       }
@@ -459,7 +461,7 @@ export function ingestionUseCases(ctx: VaultContext) {
     });
 
     if (result.kind !== 'duplicate_ignored') {
-      events.emit('transactions', 'accounts', 'paymentSources');
+      events.emit('transactions', 'accounts', 'paymentSources', 'collection');
       if (ctx.tracker && (result.kind === 'created_unclassified' || result.kind === 'matched_existing')) {
         const txId = 'transactionId' in result ? result.transactionId : null;
         if (txId) {

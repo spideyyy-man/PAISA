@@ -99,7 +99,7 @@ class NotificationSpoolTest {
       )
     )
 
-    val encFile = File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE)
+    val encFile = store.spoolFileFor("user-asha")
     assertTrue(encFile.exists())
     val rawOnDisk = encFile.readText(Charsets.UTF_8)
     assertTrue(rawOnDisk.startsWith("v1:"))
@@ -143,7 +143,7 @@ class NotificationSpoolTest {
       )
     )
 
-    val encFile = File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE)
+    val encFile = store.spoolFileFor("user-asha")
     val lines = encFile.readLines(Charsets.UTF_8).toMutableList()
     assertEquals(2, lines.size)
 
@@ -161,10 +161,46 @@ class NotificationSpoolTest {
     // Wrong AES key fails closed with empty list
     val wrongKeyStore = NotificationSpoolStore(dir) { testKey(99) }
     assertTrue(wrongKeyStore.readAll("user-asha").isEmpty())
+
+    // Acknowledging rewrites the queue, but the unreadable lines are quarantined, never destroyed
+    assertEquals(1, store.health("user-asha")["pending"])
+    store.acknowledge("user-asha", listOf(recovered[0]["eventId"] as String))
+    assertFalse(encFile.exists())
+    val quarantine = File(dir, encFile.name + ".quarantine")
+    assertEquals(2, quarantine.readLines(Charsets.UTF_8).count { it.isNotBlank() })
+    assertEquals(2, store.health("user-asha")["quarantined"])
   }
 
   @Test
-  fun enforcesStrictOwnerUserIdIsolationAndWipesQueueOnOwnerChange() {
+  fun fullQueueRefusesNewEventsVisiblyInsteadOfEvictingOldOnes() {
+    val dir = tmp.newFolder("spool-full")
+    val store = NotificationSpoolStore(dir, maxLines = 5) { testKey(31) }
+    store.setOwnerUserId("user-a")
+    for (i in 0 until 5) {
+      assertTrue(store.append("com.phonepe.app", "Paid", "Paid Rs. ${i + 1} to Shop", 1795152000000L + i))
+    }
+    assertFalse(store.append("com.phonepe.app", "Paid", "Paid Rs. 99999 to Late Shop", 1795159999999L))
+    val items = store.readAll("user-a")
+    assertEquals(5, items.size)
+    assertEquals("Paid Rs. 1 to Shop", items[0]["body"]) // oldest kept
+    assertEquals(1, store.health("user-a")["overflowDropped"])
+  }
+
+  @Test
+  fun migratesTheSingleV1SpoolIntoTheOwnersQueue() {
+    val dir = tmp.newFolder("spool-migrate")
+    val key = testKey(41)
+    val store = NotificationSpoolStore(dir) { key }
+    store.setOwnerUserId("user-a")
+    assertTrue(store.append("com.phonepe.app", "Paid", "Paid Rs. 10 to Tea", 1795152000000L))
+    // Simulate the v1 layout: one shared file name
+    store.spoolFileFor("user-a").renameTo(File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE))
+    assertEquals(1, store.readAll("user-a").size)
+    assertFalse(File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE).exists())
+  }
+
+  @Test
+  fun enforcesOwnerIsolationAndKeepsEachProfilesQueueOnOwnerChange() {
     val dir = tmp.newFolder("spool-sec02")
     val key = testKey(21)
     val store = NotificationSpoolStore(dir) { key }
@@ -201,11 +237,25 @@ class NotificationSpoolTest {
     store.acknowledge("user-b", listOf(eventId))
     assertEquals(1, store.readAll("user-a").size)
 
-    // Changing owner to User B (or clearing owner) wipes User A's encrypted spool file
+    // Changing owner to User B routes new events to B; A's queued events stay A's and are not lost
     store.setOwnerUserId("user-b")
     assertEquals("user-b", store.getOwnerUserId())
     assertTrue(store.readAll("user-b").isEmpty())
-    assertFalse(File(dir, NotificationSpoolStore.ENCRYPTED_SPOOL_FILE).exists())
+    assertTrue(
+      store.append(
+        packageName = "com.google.android.apps.nbu.paisa.user",
+        title = "Paid ₹60",
+        body = "Paid ₹60 to Tea Stall",
+        postedAt = 1795152020000L
+      )
+    )
+    assertEquals(1, store.readAll("user-b").size)
+    assertEquals(listOf("Paid ₹420 to Bakery. UTR: 655566667777"), store.readAll("user-a").map { it["body"] })
+
+    // Deleting a profile purges only that profile's queue
+    store.purgeOwner("user-a")
+    assertTrue(store.readAll("user-a").isEmpty())
+    assertEquals(1, store.readAll("user-b").size)
   }
 
   @Test

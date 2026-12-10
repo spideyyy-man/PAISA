@@ -10,9 +10,11 @@ import { merchantKeyOf, type MerchantMemoryEntry } from '../../domain/transactio
 import { isUnclassified, type TxType } from '../../domain/transactions/transaction';
 import type { TransactionQuery, TxCursor } from '../../application/ports/repositories';
 import type { TransactionListItem } from '../../application/use-cases/transactions';
+import type { EvidenceView } from '../../application/use-cases/review';
+import type { Paise } from '../../domain/money/paise';
 import type { PeriodMetrics } from '../../domain/metrics/periodMetrics';
 import {
-  Banner, Card, colors, DateField, EmptyState, ErrorState, FilterChip, IconButton, MoneyText, pagePadding, BottomSheet, Button, SearchField, Segmented,
+  Banner, Card, colors, DateField, EmptyState, ErrorState, FilterChip, IconButton, ListRow, MoneyText, pagePadding, BottomSheet, Button, SearchField, Segmented,
   size, SkeletonRows, space, TransactionRow, type,
 } from '../../design-system';
 import type { AppStackParams, TabParams } from '../../app/navigation/routes';
@@ -118,6 +120,19 @@ export function TransactionsScreen({ navigation, route }: Props) {
 
   useEffect(() => services.events.subscribe((t) => (t.has('transactions') || t.has('categories') || t.has('accounts')) && setReload((n) => n + 1)), [services]);
 
+  // Captured items with no ledger posting yet (unknown account, possible duplicate, unreadable). They are
+  // kept as evidence, so they never touch a balance, and are listed here until the user resolves them.
+  const [unassigned, setUnassigned] = useState<{ unmatched: EvidenceView[]; duplicates: EvidenceView[] } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void Promise.all([services.review.unmatched(), services.review.duplicates()])
+      .then(([unmatched, duplicates]) => alive && setUnassigned({ unmatched, duplicates }))
+      .catch(() => alive && setUnassigned(null));
+    return () => {
+      alive = false;
+    };
+  }, [reload, services]);
+
   useEffect(() => {
     void Promise.all([services.accounts.listWithBalances(), services.catalog.listCategories(undefined, true)]).then(([accounts, categories]) => setLookups({ accounts, categories }));
   }, [services]);
@@ -215,6 +230,8 @@ export function TransactionsScreen({ navigation, route }: Props) {
     setDeepLabel(null);
   };
   const open = useCallback((id: string) => navigation.navigate('TransactionDetails', { id }), [navigation]);
+  const showUnassigned = !debounced && (deepTypes ? deepTypes.some(isUnclassified) : chip === 'all' || chip === 'unclassified');
+  const unassignedRows = showUnassigned && unassigned ? [...unassigned.unmatched.map((e) => ({ e, dup: false })), ...unassigned.duplicates.map((e) => ({ e, dup: true }))] : [];
 
   const listHeader = (
     <View style={styles.headerWrap}>
@@ -265,6 +282,24 @@ export function TransactionsScreen({ navigation, route }: Props) {
         ))}
       </ScrollView>
       {confirmError ? <View style={styles.confirmErrorWrap}><Banner tone="danger" text={confirmError} /></View> : null}
+      {unassignedRows.length > 0 ? (
+        <Card style={{ gap: space.sm }}>
+          <Text style={type.captionMedium}>Unassigned · not in any balance yet ({unassignedRows.length})</Text>
+          {unassignedRows.slice(0, 5).map(({ e, dup }) => (
+            <ListRow
+              key={e.id}
+              icon="triangle-alert"
+              title={e.merchant ?? (e.amount === null ? 'Captured message' : 'Captured payment')}
+              detail={`${dup ? 'Possible duplicate' : e.amount === null || !e.direction ? 'Could not be read' : e.accountId ? 'Needs a decision' : 'Unassigned · pick an account'}${e.localDate ? ` · ${formatRelativeDay(e.localDate, today)}` : ''}`}
+              right={e.amount !== null ? <MoneyText value={(e.direction === 'debit' ? -e.amount : e.amount) as Paise} tone={e.direction === 'debit' ? 'expense' : 'income'} sign="always" /> : undefined}
+              onPress={() => navigation.navigate(dup ? 'DuplicateReview' : 'UnmatchedReview')}
+            />
+          ))}
+          {unassignedRows.length > 5 ? (
+            <Button label={`See all ${unassignedRows.length}`} variant="ghost" onPress={() => navigation.navigate(unassigned!.unmatched.length ? 'UnmatchedReview' : 'DuplicateReview')} />
+          ) : null}
+        </Card>
+      ) : null}
       {deepLabel && (deepTypes || advancedCount) ? (
         <View style={styles.deep}>
           <Text style={[type.captionMedium, { color: colors.lime, flex: 1 }]}>Filtered: {deepLabel}</Text>
