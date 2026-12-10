@@ -69,6 +69,8 @@ export interface TrackerPort {
 /** User-chosen files through the Android system picker (Storage Access Framework). `null` = the user cancelled. */
 export interface FilePort {
   pickText(mimeTypes: string[]): Promise<{ name: string; text: string; size: number } | null>;
+  /** For binary files read natively (PDF statements); the content is not loaded into JS. */
+  pickUri?(mimeTypes: string[]): Promise<{ name: string; uri: string; size: number } | null>;
   /** Asks for a folder, then writes the file there. */
   saveText(name: string, text: string, mimeType: string): Promise<{ uri: string } | null>;
 }

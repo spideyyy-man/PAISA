@@ -50,6 +50,7 @@
       "./plugins/withShareIntent",
       "./plugins/withDebugInternet",
       "./plugins/withAutoCapture",
+      "./plugins/withReleaseSigning",
       [
         "expo-font",
         {

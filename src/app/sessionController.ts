@@ -194,6 +194,11 @@ export async function pickFile(kind: 'backup' | 'csv'): Promise<{ name: string; 
   return platform.files.pickText(kind === 'csv' ? ['text/csv', 'text/comma-separated-values', 'text/plain', 'application/vnd.ms-excel'] : ['*/*']);
 }
 
+export async function pickPdf(): Promise<{ name: string; uri: string; size: number } | null> {
+  if (!platform?.files.pickUri) return null;
+  return platform.files.pickUri(['application/pdf']);
+}
+
 /** W5, signed in: replace my data. On success the app re-enters the restored vault. */
 export async function restoreMyData(input: { password: string; fileText: string; fileName: string; secret: string }): Promise<Result<void, AppError>> {
   const { auth, vault } = useSession.getState();

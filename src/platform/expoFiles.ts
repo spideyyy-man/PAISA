@@ -15,6 +15,11 @@ export const expoFiles: FilePort = {
     const file = res.result;
     return { name: file.name, text: await file.text(), size: file.size ?? 0 };
   },
+  async pickUri(mimeTypes) {
+    const res = await File.pickFileAsync({ mimeTypes });
+    if (res.canceled) return null;
+    return { name: res.result.name, uri: res.result.uri, size: res.result.size ?? 0 };
+  },
   async saveText(name, text, mimeType) {
     let dir: Directory;
     try {

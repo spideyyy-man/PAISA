@@ -12,7 +12,9 @@ import {
   Segmented, SelectField, SkeletonRows, space, TextField, type,
 } from '../../design-system';
 import { nextNonce, type AppScreen } from '../../app/navigation/routes';
-import { pickFile } from '../../app/sessionController';
+import { pickFile, pickPdf } from '../../app/sessionController';
+import { paisaAndroid } from '../../../modules/paisa-android';
+import { pdfTextToStatementTable, tableToCsv } from '../../domain/import/pdfStatement';
 import { useServices } from '../../app/state/session';
 import { useQuery } from '../../app/useQuery';
 import { useSubmit } from '../../app/useSubmit';
@@ -41,6 +43,10 @@ export function ImportStatementScreen({ navigation, route }: AppScreen<'ImportSt
   const [hasHeader, setHasHeader] = useState(true);
   const [inspection, setInspection] = useState<FileInspection | null>(null);
   const [pickError, setPickError] = useState<string | null>(null);
+  const [pdf, setPdf] = useState<{ name: string; uri: string } | null>(null);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [pdfLocked, setPdfLocked] = useState<'password_required' | 'wrong_password' | null>(null);
+  const [pdfNote, setPdfNote] = useState<string | null>(null);
 
   const [dateCol, setDateCol] = useState('0');
   const [descCol, setDescCol] = useState('1');
@@ -130,6 +136,54 @@ export function ImportStatementScreen({ navigation, route }: AppScreen<'ImportSt
       await applyInspection(picked, hasHeader, resolvedAccountId);
     } catch (e) {
       setPickError(e instanceof Error ? e.message : 'Could not read that CSV file.');
+    }
+  };
+
+  /** PDF → text on the phone → the same five-column table the CSV importer maps, previews and commits. */
+  const readPdf = async (p: { name: string; uri: string }, password: string | null) => {
+    setPickError(null);
+    setPdfNote(null);
+    const r = await paisaAndroid.extractPdfText(p.uri, password);
+    if (r.status === 'password_required' || r.status === 'wrong_password') {
+      setPdfLocked(r.status);
+      return;
+    }
+    setPdfLocked(null);
+    setPdfPassword('');
+    if (r.status === 'too_large') return setPickError('This PDF is too large (limit 20 MB and 200 pages).');
+    if (r.status !== 'ok') return setPickError('Could not read this PDF. Scanned (image-only) statements are not supported; download the e-statement from net banking instead.');
+    const table = pdfTextToStatementTable(r.text);
+    if (!table) return setPickError('No transaction rows were found in this PDF. Try the CSV or Excel→CSV export from net banking.');
+    const csv = tableToCsv(table);
+    const asFile = { name: p.name, text: csv, size: csv.length };
+    setHasHeader(true);
+    setFile(asFile);
+    await applyInspection(asFile, true, null);
+    // The converted table always has this layout; the date format is detected and can still be changed.
+    setDateCol('0');
+    setDescCol('1');
+    setAmountKind('split');
+    setDebitCol('2');
+    setCreditCol('3');
+    setRefCol('none');
+    setBalCol('4');
+    setDateFormat(table.dateFormat);
+    const notes = [
+      table.dateFormatAmbiguous ? `Dates could be day-first or month-first; ${table.dateFormat} was chosen — check the preview dates.` : null,
+      table.unresolved ? `${table.unresolved} row${table.unresolved === 1 ? '' : 's'} had no Dr/Cr marker or balance to tell money in from out; ${table.unresolved === 1 ? 'it shows' : 'they show'} as errors in the preview so nothing is guessed.` : null,
+    ].filter(Boolean);
+    setPdfNote(notes.length ? notes.join(' ') : null);
+  };
+
+  const handlePickPdf = async () => {
+    setPickError(null);
+    try {
+      const picked = await pickPdf();
+      if (!picked) return;
+      setPdf(picked);
+      await readPdf(picked, null);
+    } catch (e) {
+      setPickError(e instanceof Error ? e.message : 'Could not open that PDF.');
     }
   };
 
@@ -357,7 +411,7 @@ export function ImportStatementScreen({ navigation, route }: AppScreen<'ImportSt
     <Screen footer={<Button label="Preview rows" arrow="forward" onPress={previewSub.submit} loading={previewSub.busy} disabled={!file || !inspection} />}>
       <ScreenHeader title="Import a statement" onBack={navigation.goBack} />
       <Text style={[type.body, { color: colors.grey }]}>
-        Export your bank or card statement as a CSV file, map its columns once, and preview every row before anything is saved.
+        Choose your bank or card statement as a CSV or PDF file. It is read on this phone; you preview every row before anything is saved.
       </Text>
       <SelectField
         label="Account"
@@ -367,6 +421,15 @@ export function ImportStatementScreen({ navigation, route }: AppScreen<'ImportSt
         error={previewSub.fieldErrors.accountId}
       />
       <Button label={file ? 'Choose a different CSV file' : 'Choose CSV file'} variant={file ? 'secondary' : 'primary'} icon="file-up" onPress={() => void handlePickFile()} />
+      <Button label="Choose PDF statement" variant="secondary" icon="file-up" onPress={() => void handlePickPdf()} />
+      {pdf && pdfLocked ? (
+        <Card style={{ gap: space.sm }}>
+          <Text style={type.body}>{pdfLocked === 'wrong_password' ? 'That password did not open the PDF.' : 'This statement is password-protected.'} Banks usually use a mix of your name, date of birth or customer ID — check the email the statement came with.</Text>
+          <TextField label="PDF password" value={pdfPassword} onChangeText={setPdfPassword} secure autoCapitalize="none" error={pdfLocked === 'wrong_password' ? 'Wrong password' : null} />
+          <Button label="Open PDF" onPress={() => void readPdf(pdf, pdfPassword)} disabled={!pdfPassword} />
+        </Card>
+      ) : null}
+      {pdfNote ? <Banner tone="warning" text={pdfNote} /> : null}
       {file ? <Text style={type.captionMedium}>Selected: {file.name}{inspection ? ` · ${inspection.rowCount} data rows` : ''}</Text> : null}
       {pickError ? <Banner tone="danger" text={pickError} /> : null}
 

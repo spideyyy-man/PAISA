@@ -315,6 +315,24 @@ class NotificationSpoolStore(
     }
   }
 
+  /**
+   * Retries quarantined lines (e.g. the Keystore was briefly unavailable when they were read). Lines that
+   * now decrypt rejoin the queue; the rest stay quarantined. Never deletes a line it could not move.
+   */
+  private fun recoverQuarantineUnlocked(userId: String) {
+    val q = quarantineFileFor(userId)
+    if (!q.exists()) return
+    val lines = q.readLines(Charsets.UTF_8).map { it.trim() }.filter { it.isNotEmpty() }
+    val recovered = lines.filter { unsealRecord(it, userId) != null }
+    if (recovered.isEmpty()) return
+    val contents = readSpoolUnlocked(userId)
+    val known = contents.valid.map { it.second.eventId }.toMutableSet()
+    val fresh = recovered.filter { line -> unsealRecord(line, userId)!!.eventId.let { known.add(it) } }
+    rewriteSpoolUnlocked(userId, contents, contents.valid.map { it.first } + fresh)
+    val left = lines - recovered.toSet()
+    if (left.isEmpty()) q.delete() else q.writeText(left.joinToString("\n") + "\n", Charsets.UTF_8)
+  }
+
   /** Reads the caller's own queue; records are sealed to their profile, so no other profile can read them. */
   fun readAll(userId: String): List<Map<String, Any?>> = synchronized(lock) {
     purgeLegacyPlaintextUnlocked()
@@ -322,6 +340,7 @@ class NotificationSpoolStore(
     if (caller.isEmpty()) return emptyList()
     try {
       migrateSingleSpoolUnlocked()
+      try { recoverQuarantineUnlocked(caller) } catch (_: Exception) {}
       readSpoolUnlocked(caller).valid.map { it.second.toMap() }
     } catch (_: Exception) {
       emptyList()

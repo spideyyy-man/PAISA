@@ -57,14 +57,14 @@ describe('Automatic capture per build (link vs Play)', () => {
   });
 
   test('a build without SMS support refuses to turn SMS on', async () => {
-    jest.spyOn(paisaAndroid, 'isSmsCaptureAvailable').mockResolvedValue(false);
+    jest.spyOn(paisaAndroid, 'isSmsReceiverDeclared').mockResolvedValue(false);
     const { services } = await signedInServices();
     const res = await services.catalog.setCollectionEnabled('sms', true);
     expect(res.ok).toBe(false);
   });
 
   test('denied permission keeps SMS off and explains restricted settings', async () => {
-    jest.spyOn(paisaAndroid, 'isSmsCaptureAvailable').mockResolvedValue(true);
+    jest.spyOn(paisaAndroid, 'isSmsReceiverDeclared').mockResolvedValue(true);
     jest.spyOn(paisaAndroid, 'requestSmsPermission').mockResolvedValue(false);
     const { services } = await signedInServices();
     const res = await services.catalog.setCollectionEnabled('sms', true);
@@ -74,7 +74,7 @@ describe('Automatic capture per build (link vs Play)', () => {
   });
 
   test('a bank SMS is ingested as an sms transaction even with notification access off', async () => {
-    jest.spyOn(paisaAndroid, 'isSmsCaptureAvailable').mockResolvedValue(true);
+    jest.spyOn(paisaAndroid, 'isSmsReceiverDeclared').mockResolvedValue(true);
     jest.spyOn(paisaAndroid, 'requestSmsPermission').mockResolvedValue(true);
     jest.spyOn(paisaAndroid, 'isNotificationAccessEnabled').mockResolvedValue(false);
     const spool = fakeSpool([]);
@@ -95,7 +95,7 @@ describe('Automatic capture per build (link vs Play)', () => {
 
   test('turning notifications off keeps the spool owner while SMS is still on', async () => {
     jest.spyOn(paisaAndroid, 'isNotificationCaptureAvailable').mockResolvedValue(true);
-    jest.spyOn(paisaAndroid, 'isSmsCaptureAvailable').mockResolvedValue(true);
+    jest.spyOn(paisaAndroid, 'isSmsReceiverDeclared').mockResolvedValue(true);
     jest.spyOn(paisaAndroid, 'requestSmsPermission').mockResolvedValue(true);
     const spool = fakeSpool([]);
     const { services, userId } = await signedInServices();
