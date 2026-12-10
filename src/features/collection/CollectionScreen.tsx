@@ -1,7 +1,7 @@
 import { useNavigation, type ParamListBase } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Text, View } from 'react-native';
+import { AppState, Linking, Text, View } from 'react-native';
 import { paisaAndroid } from '../../../modules/paisa-android';
 import type { CollectionSource } from '../../application/ports/repositories';
 import { Banner, Button, Card, colors, Icon, Screen, ScreenHeader, SkeletonRows, space, Toggle, type, type IconName } from '../../design-system';
@@ -19,7 +19,7 @@ const COPY: Record<CollectionSource, { icon: IconName; title: string; body: stri
   sms: {
     icon: 'message-square',
     title: 'Bank SMS',
-    body: 'Not available. Google Play only allows SMS access for approved apps, and Paisa does not request it. Nothing on this phone is being read.',
+    body: 'Not in this build of Paisa. Nothing on this phone is being read.',
   },
   notification: {
     icon: 'bell',
@@ -44,13 +44,15 @@ export function CollectionScreen() {
   const [notifGranted, setNotifGranted] = useState<boolean | null>(null);
   const [notifOwnerId, setNotifOwnerId] = useState<string | null>(null);
   const [smsAvailable, setSmsAvailable] = useState(false);
+  const [smsGranted, setSmsGranted] = useState(false);
   const [notifAvailable, setNotifAvailable] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const checkNativeStatus = useCallback(() => {
     void paisaAndroid.isNotificationAccessEnabled().then(setNotifGranted);
     void paisaAndroid.getNotificationOwnerUserId().then(setNotifOwnerId);
-    void paisaAndroid.isSmsCaptureAvailable().then(setSmsAvailable);
+    void paisaAndroid.isSmsReceiverDeclared().then(setSmsAvailable);
+    void paisaAndroid.isSmsCaptureAvailable().then(setSmsGranted);
     void paisaAndroid.isNotificationCaptureAvailable().then(setNotifAvailable);
   }, []);
 
@@ -67,6 +69,9 @@ export function CollectionScreen() {
     const res = await services.catalog.setCollectionEnabled(source, enabled);
     if (!res.ok) {
       setError(res.error.message);
+    } else if (source === 'notification' && enabled && !(await paisaAndroid.isNotificationAccessEnabled())) {
+      // Android only lets the user grant notification access on its own settings page; take them straight there.
+      await paisaAndroid.openNotificationAccessSettings();
     }
     checkNativeStatus();
   };
@@ -105,6 +110,11 @@ export function CollectionScreen() {
                           : 'Android notification access not granted'}
                     </Text>
                   ) : null}
+                  {smsLive && !ownedByOtherProfile ? (
+                    <Text style={[type.captionMedium, { color: smsGranted ? colors.lime : colors.warning }]}>
+                      {smsGranted ? 'Android SMS access granted' : 'Android SMS access not granted — turn on to be asked'}
+                    </Text>
+                  ) : null}
                 </View>
                 {h.source === 'manual' ? (
                   <Text style={[type.captionMedium, { color: colors.lime }]}>Always on</Text>
@@ -126,6 +136,12 @@ export function CollectionScreen() {
                   icon="settings"
                   onPress={() => void paisaAndroid.openNotificationAccessSettings()}
                 />
+              ) : null}
+              {smsLive && h.enabled && !smsGranted && !ownedByOtherProfile ? (
+                <Button label="Open Paisa app settings" variant="secondary" icon="settings" onPress={() => void Linking.openSettings()} />
+              ) : null}
+              {smsLive && !smsGranted && error?.includes('restricted') ? (
+                <Button label="Open app settings to allow restricted settings" variant="secondary" icon="settings" onPress={() => void Linking.openSettings()} />
               ) : null}
             </Card>
           );

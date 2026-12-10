@@ -183,10 +183,10 @@ export function catalogUseCases(ctx: VaultContext) {
   }
 
   async function setCollectionEnabled(source: CollectionSource, enabled: boolean): Promise<Result<void, AppError>> {
-    // Builds differ: link builds have no notification listener, and only approved Play builds have SMS.
+    // Builds differ: link builds have neither; SMS needs a PAISA_SMS=1 build. Permission is asked below.
     const unavailable =
       source === 'account_aggregator' ||
-      (enabled && source === 'sms' && !(await paisaAndroid.isSmsCaptureAvailable())) ||
+      (enabled && source === 'sms' && !(await paisaAndroid.isSmsReceiverDeclared())) ||
       (enabled && source === 'notification' && !(await paisaAndroid.isNotificationCaptureAvailable()));
     if (unavailable)
       return err({

@@ -172,6 +172,25 @@ class NotificationSpoolTest {
   }
 
   @Test
+  fun quarantinedLinesRejoinTheQueueOnceTheyDecryptAgain() {
+    val dir = tmp.newFolder("spool-recover")
+    val good = NotificationSpoolStore(dir) { testKey(51) }
+    good.setOwnerUserId("user-a")
+    assertTrue(good.append("com.phonepe.app", "Paid", "Paid Rs. 70 to Chai", 1795152000000L))
+    assertTrue(good.append("com.phonepe.app", "Paid", "Paid Rs. 80 to Chai", 1795152001000L))
+
+    // A read while the key is wrong/unavailable quarantines every line instead of losing it
+    val broken = NotificationSpoolStore(dir) { testKey(52) }
+    broken.acknowledge("user-a", listOf("nothing-matches"))
+    assertEquals(2, good.health("user-a")["quarantined"])
+
+    // With the right key again, the events come back and the quarantine empties
+    val items = good.readAll("user-a")
+    assertEquals(listOf("Paid Rs. 70 to Chai", "Paid Rs. 80 to Chai"), items.map { it["body"] })
+    assertEquals(0, good.health("user-a")["quarantined"])
+  }
+
+  @Test
   fun fullQueueRefusesNewEventsVisiblyInsteadOfEvictingOldOnes() {
     val dir = tmp.newFolder("spool-full")
     val store = NotificationSpoolStore(dir, maxLines = 5) { testKey(31) }

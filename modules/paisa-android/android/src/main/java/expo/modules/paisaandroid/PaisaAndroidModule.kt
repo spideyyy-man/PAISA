@@ -59,6 +59,11 @@ class PaisaAndroidModule : Module() {
       NotificationSpool.purgeOwner(ctx, userId)
     }
 
+    AsyncFunction("extractPdfText") { uriString: String, password: String? ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction mapOf("status" to "unreadable")
+      PdfStatementText.extract(ctx, uriString, password)
+    }
+
     AsyncFunction("getPendingShare") {
       val ctx = appContext.reactContext ?: return@AsyncFunction null
       ShareIntentStore.get(ctx)
@@ -113,7 +118,18 @@ class PaisaAndroidModule : Module() {
       }
     }
 
-    /** True only in Play builds made with PAISA_SMS=1, and only once the user grants RECEIVE_SMS. */
+    /** Whether this build includes the SMS receiver at all (PAISA_SMS=1), regardless of permission. */
+    AsyncFunction("isSmsReceiverDeclared") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction false
+      try {
+        val cn = android.content.ComponentName(ctx.packageName, "expo.modules.paisaandroid.PaisaSmsReceiver")
+        ctx.packageManager.getReceiverInfo(cn, 0) != null
+      } catch (e: Exception) {
+        false
+      }
+    }
+
+    /** True only in builds made with PAISA_SMS=1, and only once the user grants RECEIVE_SMS. */
     AsyncFunction("isSmsCaptureAvailable") {
       val ctx = appContext.reactContext ?: return@AsyncFunction false
       try {

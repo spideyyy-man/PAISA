@@ -11,6 +11,7 @@ import { isUnclassified, type TxType } from '../../domain/transactions/transacti
 import type { TransactionQuery, TxCursor } from '../../application/ports/repositories';
 import type { TransactionListItem } from '../../application/use-cases/transactions';
 import type { EvidenceView } from '../../application/use-cases/review';
+import { mergeByDate, visibleUnassigned, type UnassignedItem } from './unassignedRows';
 import type { Paise } from '../../domain/money/paise';
 import type { PeriodMetrics } from '../../domain/metrics/periodMetrics';
 import {
@@ -24,7 +25,10 @@ import { FiltersSheet, type Advanced } from './FiltersSheet';
 type Props = CompositeScreenProps<BottomTabScreenProps<TabParams, 'Transactions'>, NativeStackScreenProps<AppStackParams>>;
 type Chip = 'all' | 'unclassified' | 'income' | 'expense' | 'transfer' | 'refund' | 'pending';
 type Period = 'month' | 'last_month' | 'all' | 'custom';
-type Row = { kind: 'header'; key: string; label: string } | { kind: 'tx'; key: string; item: TransactionListItem };
+type Row =
+  | { kind: 'header'; key: string; label: string }
+  | { kind: 'tx'; key: string; item: TransactionListItem }
+  | { kind: 'ev'; key: string; item: UnassignedItem };
 
 const CHIPS: { value: Chip; label: string }[] = [
   { value: 'all', label: 'All' }, { value: 'unclassified', label: 'Unclassified' }, { value: 'income', label: 'Income' }, { value: 'expense', label: 'Expense' },
@@ -153,18 +157,33 @@ export function TransactionsScreen({ navigation, route }: Props) {
     }
   };
 
-  const rows: Row[] = useMemo(() => {
-    const out: Row[] = [];
+  // Unassigned captures sit among transactions by date and follow the same search/period; they are not
+  // in the period totals because they are not in any balance yet.
+  const unassignedInView =
+    status === 'ready' && unassigned && (deepTypes ? deepTypes.some(isUnclassified) : chip === 'all' || chip === 'unclassified')
+      ? visibleUnassigned([...unassigned.unmatched.map((evidence) => ({ evidence, duplicate: false })), ...unassigned.duplicates.map((evidence) => ({ evidence, duplicate: true }))], {
+          range,
+          text: debounced,
+          postedOnlyFilter: Boolean(advanced.accountIds?.length || advanced.categoryIds?.length || advanced.statuses?.length || advanced.sources?.length),
+          minAmount: advanced.minAmount,
+          maxAmount: advanced.maxAmount,
+          oldestLoaded: cursor && items.length ? items[items.length - 1]!.localDate : null,
+        })
+      : [];
+
+  const rows: Row[] = [];
+  {
     let last = '';
-    for (const it of items) {
-      if (it.localDate !== last) {
-        out.push({ kind: 'header', key: `h-${it.localDate}`, label: formatRelativeDay(it.localDate, today) });
-        last = it.localDate;
+    for (const r of mergeByDate(items, unassignedInView)) {
+      const d = r.kind === 'tx' ? r.item.localDate : r.item.evidence.localDate;
+      const day = d ?? 'undated';
+      if (day !== last) {
+        rows.push({ kind: 'header', key: `h-${day}`, label: d ? formatRelativeDay(d, today) : 'Date unknown' });
+        last = day;
       }
-      out.push({ kind: 'tx', key: it.id, item: it });
+      rows.push(r.kind === 'tx' ? { kind: 'tx', key: r.item.id, item: r.item } : { kind: 'ev', key: `ev-${r.item.evidence.id}`, item: r.item });
     }
-    return out;
-  }, [items, today]);
+  }
 
   // Merchant memory: unclassified rows offer a one-tap confirm when the user has classified
   // that merchant before. Suggestions are validated by the use case (dead categories drop out).
@@ -230,8 +249,6 @@ export function TransactionsScreen({ navigation, route }: Props) {
     setDeepLabel(null);
   };
   const open = useCallback((id: string) => navigation.navigate('TransactionDetails', { id }), [navigation]);
-  const showUnassigned = !debounced && (deepTypes ? deepTypes.some(isUnclassified) : chip === 'all' || chip === 'unclassified');
-  const unassignedRows = showUnassigned && unassigned ? [...unassigned.unmatched.map((e) => ({ e, dup: false })), ...unassigned.duplicates.map((e) => ({ e, dup: true }))] : [];
 
   const listHeader = (
     <View style={styles.headerWrap}>
@@ -282,23 +299,10 @@ export function TransactionsScreen({ navigation, route }: Props) {
         ))}
       </ScrollView>
       {confirmError ? <View style={styles.confirmErrorWrap}><Banner tone="danger" text={confirmError} /></View> : null}
-      {unassignedRows.length > 0 ? (
-        <Card style={{ gap: space.sm }}>
-          <Text style={type.captionMedium}>Unassigned · not in any balance yet ({unassignedRows.length})</Text>
-          {unassignedRows.slice(0, 5).map(({ e, dup }) => (
-            <ListRow
-              key={e.id}
-              icon="triangle-alert"
-              title={e.merchant ?? (e.amount === null ? 'Captured message' : 'Captured payment')}
-              detail={`${dup ? 'Possible duplicate' : e.amount === null || !e.direction ? 'Could not be read' : e.accountId ? 'Needs a decision' : 'Unassigned · pick an account'}${e.localDate ? ` · ${formatRelativeDay(e.localDate, today)}` : ''}`}
-              right={e.amount !== null ? <MoneyText value={(e.direction === 'debit' ? -e.amount : e.amount) as Paise} tone={e.direction === 'debit' ? 'expense' : 'income'} sign="always" /> : undefined}
-              onPress={() => navigation.navigate(dup ? 'DuplicateReview' : 'UnmatchedReview')}
-            />
-          ))}
-          {unassignedRows.length > 5 ? (
-            <Button label={`See all ${unassignedRows.length}`} variant="ghost" onPress={() => navigation.navigate(unassigned!.unmatched.length ? 'UnmatchedReview' : 'DuplicateReview')} />
-          ) : null}
-        </Card>
+      {unassignedInView.length > 0 ? (
+        <Text style={[type.caption, { color: colors.warning }]}>
+          {unassignedInView.length} unassigned below — not in any balance or total until you pick an account.
+        </Text>
       ) : null}
       {deepLabel && (deepTypes || advancedCount) ? (
         <View style={styles.deep}>
@@ -319,6 +323,8 @@ export function TransactionsScreen({ navigation, route }: Props) {
         renderItem={({ item }) =>
           item.kind === 'header' ? (
             <Text style={[type.captionMedium, styles.dayHeader]}>{item.label}</Text>
+          ) : item.kind === 'ev' ? (
+            <UnassignedRow item={item.item} onPress={() => navigation.navigate(item.item.duplicate ? 'DuplicateReview' : 'UnmatchedReview')} />
           ) : (
             <TransactionRow
               item={item.item}
@@ -367,6 +373,19 @@ export function TransactionsScreen({ navigation, route }: Props) {
         {custom.start > custom.end ? <Text style={[type.caption, { color: colors.danger }]}>“From” must be on or before “To”.</Text> : null}
       </BottomSheet>
     </View>
+  );
+}
+
+function UnassignedRow({ item: { evidence: e, duplicate }, onPress }: { item: UnassignedItem; onPress: () => void }) {
+  const state = duplicate ? 'Possible duplicate' : e.amount === null || !e.direction ? 'Could not be read' : e.accountId ? 'Needs a decision' : 'Unassigned · pick an account';
+  return (
+    <ListRow
+      icon="triangle-alert"
+      title={e.merchant ?? (e.amount === null ? 'Captured message' : 'Captured payment')}
+      detail={state}
+      right={e.amount !== null ? <MoneyText value={(e.direction === 'debit' ? -e.amount : e.amount) as Paise} tone={e.direction === 'debit' ? 'expense' : 'income'} sign="always" /> : undefined}
+      onPress={onPress}
+    />
   );
 }
 

@@ -13,6 +13,8 @@ export type NativeNotificationEvent = {
 /** Counts only: queued events, quarantined unreadable records, events refused while the queue was full. */
 export type NativeSpoolHealth = { pending: number; quarantined: number; overflowDropped: number };
 
+export type NativePdfText = { status: 'ok'; text: string } | { status: 'password_required' | 'wrong_password' | 'too_large' | 'unreadable' };
+
 /** Spooled SMS carry `sms:<sender>` in packageName; keep in step with NotificationSpool.SMS_PREFIX. */
 export const SMS_SPOOL_PREFIX = 'sms:';
 
@@ -60,6 +62,7 @@ type NativeModuleShape = {
   acknowledgeNotificationSpool(userId: string, eventIds: string[]): Promise<void>;
   getNotificationSpoolHealth(userId: string): Promise<NativeSpoolHealth | null>;
   purgeNotificationSpool(userId: string): Promise<void>;
+  extractPdfText(uri: string, password: string | null): Promise<NativePdfText>;
   getPendingShare(): Promise<NativeSharePayload | null>;
   clearPendingShare(): Promise<void>;
   recognizeTextFromImage(uri: string): Promise<string>;
@@ -68,6 +71,7 @@ type NativeModuleShape = {
   areNotificationsEnabled(): Promise<boolean>;
   isNotificationCaptureAvailable(): Promise<boolean>;
   isSmsCaptureAvailable(): Promise<boolean>;
+  isSmsReceiverDeclared(): Promise<boolean>;
   /** Fired only after a transaction has been durably persisted in SQLCipher. */
   showTransactionTracked(event: NativeTrackedEvent): Promise<boolean>;
   /** No-op if no matching notification is visible. */
@@ -98,6 +102,8 @@ export const paisaAndroid = {
   purgeNotificationSpool: async (userId: string): Promise<void> => {
     if (native && userId.trim()) await native.purgeNotificationSpool(userId);
   },
+  extractPdfText: async (uri: string, password: string | null): Promise<NativePdfText> =>
+    native ? native.extractPdfText(uri, password) : { status: 'unreadable' },
   getPendingShare: async (): Promise<NativeSharePayload | null> => (native ? native.getPendingShare() : null),
   clearPendingShare: async (): Promise<void> => {
     if (native) await native.clearPendingShare();
@@ -114,6 +120,8 @@ export const paisaAndroid = {
   isNotificationCaptureAvailable: async (): Promise<boolean> => (native ? native.isNotificationCaptureAvailable() : false),
   /** True only in Play builds made with PAISA_SMS=1, once Google approves the SMS declaration. */
   isSmsCaptureAvailable: async (): Promise<boolean> => (native ? native.isSmsCaptureAvailable() : false),
+  /** The build includes SMS capture (PAISA_SMS=1); says nothing about the permission. */
+  isSmsReceiverDeclared: async (): Promise<boolean> => (native ? native.isSmsReceiverDeclared() : false),
   requestSmsPermission: async (): Promise<boolean> =>
     native ? (await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS)) === PermissionsAndroid.RESULTS.GRANTED : false,
   showTransactionTracked: async (event: NativeTrackedEvent): Promise<boolean> =>
