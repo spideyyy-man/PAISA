@@ -88,6 +88,14 @@ export class SqlTransactionRepository implements TransactionRepository {
     await this.db.run('UPDATE transactions SET deleted_at = NULL, deleted_reason = NULL, updated_at = ? WHERE id = ?', [now, id]);
   }
 
+  async deletedChildren(parentId: string, deletedAt: number) {
+    const rows = await this.db.all<TxRow>(
+      "SELECT * FROM transactions WHERE parent_transaction_id = ? AND deleted_at = ? AND deleted_reason = ?",
+      [parentId, deletedAt, "__parent_cascade__:" + parentId],
+    );
+    return rows.map(toTx);
+  }
+
   private async withEntries(rows: TxRow[]): Promise<TransactionWithEntries[]> {
     if (!rows.length) return [];
     const entries = await this.db.all<{ id: string; transaction_id: string; account_id: string; amount_paise: number }>(

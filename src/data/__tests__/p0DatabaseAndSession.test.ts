@@ -77,6 +77,14 @@ describe('P0 database savepoints, ledger boundary checks, refund/delete safety &
 
     expect(await v.transactions.refundableAmount(failedExp.value.id)).toBe(0);
 
+    const incoming = await v.ingestion.ingestObservation({ source: 'account_aggregator', accountId: acc.value.id, rawText: 'Refund received', occurredAt: Date.parse('2026-11-06T12:00:00Z'), structured: { amountPaise: 2500 as Paise, direction: 'credit', status: 'completed' } });
+    expect(incoming.ok && incoming.value.kind).toBe('created_unclassified');
+    if (incoming.ok && incoming.value.kind === 'created_unclassified') {
+      const badClassifiedRefund = await v.ingestion.classifyTransaction({ transactionId: incoming.value.transactionId, targetType: 'refund', refundOfId: failedExp.value.id });
+      expect(badClassifiedRefund.ok).toBe(false);
+      if (!badClassifiedRefund.ok) expect(badClassifiedRefund.error.code).toBe('invariant');
+    }
+
     // Unlinked refund cannot be edited to point at an income category
     const unlinked = await v.transactions.recordRefund({
       refundOfId: null, amount: 2500, accountId: acc.value.id, categoryId: foodCat, description: 'Merchant credit', ...when('2026-11-06T11:00:00Z'),

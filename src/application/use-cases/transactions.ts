@@ -324,7 +324,7 @@ export function transactionUseCases(ctx: VaultContext) {
             before: { transactionId: t.id, method: ev.linkMethod }, reason: 'transaction_deleted', at: now,
           });
         }
-        await r.transactions.softDelete(t.id, reason, now);
+        await r.transactions.softDelete(t.id, t.id === txId ? reason : "__parent_cascade__:" + txId, now);
         await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: t.id, action: 'delete', reason, at: now });
       }
       return ok(undefined);
@@ -334,14 +334,21 @@ export function transactionUseCases(ctx: VaultContext) {
   async function restore(txId: string): Promise<Result<void, AppError>> {
     return uow.run(async (r): Promise<Result<void, AppError>> => {
       const tx = await r.transactions.findById(txId);
-      if (!tx || !tx.deletedAt) return err(notFound('deleted transaction'));
+      if (!tx) return err(notFound('deleted transaction'));
+      // Restoring an already-active transaction is an idempotent no-op.
+      if (!tx.deletedAt) return ok(undefined);
       if (tx.refundOfId) {
         const rules = await refundRules(r, tx.refundOfId, tx.amount);
         if (!rules.ok) return rules;
       }
       const now = clock.now();
+      const cascadedChildren = await r.transactions.deletedChildren(txId, tx.deletedAt);
       await r.transactions.restore(txId, now);
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: txId, action: 'restore', at: now });
+      for (const child of cascadedChildren) {
+        await r.transactions.restore(child.id, now);
+        await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: child.id, action: 'restore', reason: 'parent_restored', at: now });
+      }
       return ok(undefined);
     }).then(emitted);
   }

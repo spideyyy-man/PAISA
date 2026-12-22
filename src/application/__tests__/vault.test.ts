@@ -65,6 +65,104 @@ describe('vault use cases (FINANCIAL_RULES sample, DATABASE_SCHEMA §10)', () =>
     expect(m.expenses).toBe(1000);
     expect((await v.transactions.remove(t.value.id)).ok).toBe(true);
     expect((await balanceOf(v, v.sbi.id)).calculated).toBe(2500000);
+    expect((await v.transactions.restore(t.value.id)).ok).toBe(true);
+    expect((await balanceOf(v, v.sbi.id)).calculated).toBe(2500000 - 100000 - 1000);
+    const restored = await v.transactions.details(t.value.id);
+    expect(restored.ok && restored.value.fees).toHaveLength(1);
+    expect(restored.ok && restored.value.fees[0]!.deletedAt).toBeNull();
+  });
+
+  it('leaves legacy same-reason/same-timestamp deleted fees untouched because cascade origin is ambiguous', async () => {
+    const v = await setup();
+    const t = await v.transactions.createTransfer({ type: 'transfer', amount: 100000, fee: 1000, fromAccountId: v.sbi.id, toAccountId: v.cash.id, ...when('2026-11-10T08:00:00Z') });
+    if (!t.ok) throw new Error();
+    const details = await v.transactions.details(t.value.id);
+    if (!details.ok) throw new Error();
+    const feeId = details.value.fees[0]!.id;
+    const legacyDeletedAt = 1_800_000_000_000;
+    // Pre-marker versions stored the same user-facing reason on parent and cascaded fee.
+    // These fields are indistinguishable from an independent fee delete at the same clock tick.
+    await v.ctx.repos.transactions.softDelete(t.value.id, 'Deleted by user', legacyDeletedAt);
+    await v.ctx.repos.transactions.softDelete(feeId, 'Deleted by user', legacyDeletedAt);
+    expect((await v.transactions.restore(t.value.id)).ok).toBe(true);
+    expect((await v.ctx.repos.transactions.findById(feeId))?.deletedAt).toBe(legacyDeletedAt);
+    expect(await v.ctx.repos.audit.forEntity('transaction', feeId)).toHaveLength(1);
+  });
+
+  it('does not revive a fee independently deleted before its parent', async () => {
+    const v = await setup();
+    const t = await v.transactions.createTransfer({ type: 'transfer', amount: 100000, fee: 1000, fromAccountId: v.sbi.id, toAccountId: v.cash.id, ...when('2026-11-10T08:00:00Z') });
+    if (!t.ok) throw new Error();
+    const details = await v.transactions.details(t.value.id);
+    if (!details.ok) throw new Error();
+    const feeId = details.value.fees[0]!.id;
+    expect((await v.transactions.remove(feeId, 'Fee independently deleted')).ok).toBe(true);
+    expect((await v.transactions.remove(t.value.id, 'Transfer deleted later')).ok).toBe(true);
+    expect((await v.transactions.restore(t.value.id)).ok).toBe(true);
+    expect((await v.ctx.repos.transactions.findById(feeId))?.deletedAt).not.toBeNull();
+  });
+
+  it('does not revive a fee independently deleted after its parent cascade', async () => {
+    const v = await setup();
+    const t = await v.transactions.createTransfer({ type: 'transfer', amount: 100000, fee: 1000, fromAccountId: v.sbi.id, toAccountId: v.cash.id, ...when('2026-11-10T08:00:00Z') });
+    if (!t.ok) throw new Error();
+    const details = await v.transactions.details(t.value.id);
+    if (!details.ok) throw new Error();
+    const fee = details.value.fees[0]!;
+    expect((await v.transactions.remove(t.value.id)).ok).toBe(true);
+    expect((await v.transactions.restore(fee.id)).ok).toBe(true);
+    expect((await v.transactions.remove(fee.id, 'Deleted by user')).ok).toBe(true);
+    expect((await v.transactions.restore(t.value.id)).ok).toBe(true);
+    expect((await v.ctx.repos.transactions.findById(fee.id))?.deletedAt).not.toBeNull();
+    expect((await balanceOf(v, v.sbi.id)).calculated).toBe(2500000 - 100000);
+    expect((await v.ctx.repos.audit.forEntity('transaction', fee.id)).map((x) => x.action)).toEqual(['create', 'delete', 'restore', 'delete']);
+  });
+
+  it('repeated restore is a no-op and restore failures roll back parent, fee and audit together', async () => {
+    const v = await setup();
+    const t = await v.transactions.createTransfer({ type: 'transfer', amount: 100000, fee: 1000, fromAccountId: v.sbi.id, toAccountId: v.cash.id, ...when('2026-11-10T08:00:00Z') });
+    if (!t.ok) throw new Error();
+    const before = await v.transactions.details(t.value.id);
+    if (!before.ok) throw new Error();
+    const feeId = before.value.fees[0]!.id;
+    expect((await v.transactions.remove(t.value.id)).ok).toBe(true);
+    const originalRun = v.ctx.uow.run.bind(v.ctx.uow);
+    v.ctx.uow.run = ((fn: Parameters<typeof originalRun>[0]) => originalRun((r) => fn({
+      ...r,
+      audit: {
+        ...r.audit,
+        record: async (event) => {
+          if (event.action === 'restore' && event.entityId === feeId) throw new Error('synthetic audit failure');
+          return r.audit.record(event);
+        },
+        forEntity: (entityType, entityId) => r.audit.forEntity(entityType, entityId),
+      },
+    }))) as typeof v.ctx.uow.run;
+    await expect(v.transactions.restore(t.value.id)).rejects.toThrow('synthetic audit failure');
+    const stillDeleted = await v.transactions.details(t.value.id);
+    expect(stillDeleted.ok && stillDeleted.value.deletedAt).not.toBeNull();
+    expect((await v.ctx.repos.transactions.findById(feeId))?.deletedAt).not.toBeNull();
+    expect(await v.ctx.repos.audit.forEntity('transaction', t.value.id)).toHaveLength(2);
+    expect(await v.ctx.repos.audit.forEntity('transaction', feeId)).toHaveLength(2);
+    v.ctx.uow.run = originalRun;
+    expect((await v.transactions.restore(t.value.id)).ok).toBe(true);
+    const parentHistory = await v.ctx.repos.audit.forEntity('transaction', t.value.id);
+    const feeHistory = await v.ctx.repos.audit.forEntity('transaction', feeId);
+    expect((await v.transactions.restore(t.value.id)).ok).toBe(true);
+    expect(await v.ctx.repos.audit.forEntity('transaction', t.value.id)).toHaveLength(parentHistory.length);
+    expect(await v.ctx.repos.audit.forEntity('transaction', feeId)).toHaveLength(feeHistory.length);
+  });
+
+  it('does not restore a transaction across isolated profiles', async () => {
+    const a = await setup();
+    const b = await makeVault({ userId: '00000000-0000-4000-8000-0000000000b2' });
+    const t = await a.transactions.createTransfer({ type: 'transfer', amount: 100000, fee: 1000, fromAccountId: a.sbi.id, toAccountId: a.cash.id, ...when('2026-11-10T08:00:00Z') });
+    if (!t.ok) throw new Error();
+    expect((await a.transactions.remove(t.value.id)).ok).toBe(true);
+    const foreignRestore = await b.transactions.restore(t.value.id);
+    expect(foreignRestore.ok || foreignRestore.error.code).toBe('not_found');
+    expect(await b.ctx.repos.transactions.findById(t.value.id)).toBeNull();
+    expect(await b.ctx.repos.audit.forEntity('transaction', t.value.id)).toHaveLength(0);
   });
 
   it('refunds: partial up to the original, never more; refund of non-expense rejected', async () => {

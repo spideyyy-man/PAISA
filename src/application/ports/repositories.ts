@@ -137,6 +137,7 @@ export interface TransactionRepository {
   setStatus(id: string, status: TxStatus, now: EpochMs): Promise<void>;
   softDelete(id: string, reason: string, now: EpochMs): Promise<void>;
   restore(id: string, now: EpochMs): Promise<void>;
+  deletedChildren(parentId: string, deletedAt: EpochMs): Promise<Transaction[]>;
   findById(id: string): Promise<TransactionWithEntries | null>;
   search(q: TransactionQuery, cursor: TxCursor | null, limit: number): Promise<TransactionWithEntries[]>;
   refundedTotal(originalId: string, excludeRefundId?: string): Promise<Paise>;

@@ -626,6 +626,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         if (v.refundOfId) {
           const orig = await r.transactions.findById(v.refundOfId);
           if (!orig || orig.deletedAt || orig.type !== 'expense') return err(notFound('original purchase'));
+          if (orig.status !== 'completed') return err(invariant('refund.original_status', 'Only completed expenses can be refunded.'));
           const already = await r.transactions.refundedTotal(orig.id);
           if (subtractPaise(orig.amount, already) < existing.amount) {
             return err(invariant('refund.exceeds', 'Refund exceeds the remaining refundable amount.'));

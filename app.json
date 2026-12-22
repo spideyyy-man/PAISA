@@ -42,7 +42,7 @@
         {
           "android": {
             "buildArchs": ["arm64-v8a", "armeabi-v7a"],
-            "enableMinifyInReleaseBuilds": true
+            "enableMinifyInReleaseBuilds": false
           }
         }
       ],
