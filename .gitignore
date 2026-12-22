@@ -50,6 +50,7 @@ yarn-error.*
 
 
 .jest-cache/
+releases/
 
 # Serena MCP project cache
 .serena/
