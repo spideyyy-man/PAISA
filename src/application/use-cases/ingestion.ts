@@ -679,7 +679,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         const opposite = isIncoming ? 'unclassified_outgoing' : 'unclassified_incoming';
         const gap = (d: LocalDate) => Math.abs(daysBetween(existing.localDate, d));
         const [twin] = (await r.imports.matchPool({ accountId: otherId, amount: existing.amount, localDate: existing.localDate }))
-          .filter((t) => t.type === opposite && t.status === 'completed' && gap(t.localDate) <= 1)
+          .filter((t) => t.type === opposite && t.status === 'completed' && gap(t.localDate) <= 1 && !(t.reference && existing.reference && t.reference !== existing.reference))
           .sort((a, b) => gap(a.localDate) - gap(b.localDate));
         if (twin) {
           for (const ev of await r.imports.evidenceForTransaction(twin.id)) {

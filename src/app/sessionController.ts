@@ -219,6 +219,13 @@ export async function exportBackup(password: string): Promise<Result<{ fileName:
   return ok({ fileName: b.value.fileName });
 }
 
+/** Saves a file through the system folder picker without tripping auto-lock. */
+export async function saveFile(name: string, text: string, mime: string) {
+  if (!platform) return null;
+  const { files } = platform;
+  return withPicker(() => files.saveText(name, text, mime));
+}
+
 /** Opens the system picker for a backup or statement file. Android rarely knows a MIME type for .paisabackup, so backups accept any file and are validated after reading. */
 export async function pickFile(kind: 'backup' | 'csv'): Promise<{ name: string; text: string; size: number } | null> {
   if (!platform) return null;

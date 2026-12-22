@@ -3,10 +3,9 @@ import { Text } from 'react-native';
 import type { AppError } from '../../domain/errors';
 import { err, ok, type Result } from '../../shared/result';
 import { exportTransactionsCsv } from '../../application/use-cases/exportCsv';
-import { expoFiles } from '../../platform/expoFiles';
 import { Banner, Button, Card, colors, EmptyState, ErrorState, ListRow, Screen, ScreenHeader, SectionHeader, SkeletonRows, TextField, type } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
-import { exportBackup } from '../../app/sessionController';
+import { exportBackup, saveFile } from '../../app/sessionController';
 import { useServices } from '../../app/state/session';
 import { useQuery } from '../../app/useQuery';
 import { useSubmit } from '../../app/useSubmit';
@@ -41,7 +40,7 @@ export function BackupScreen({ navigation }: AppScreen<'Backup'>) {
     const name = `paisa-transactions-${services.summaries.today()}.csv`;
     // The byte order mark makes Excel read ₹ and Indian-language names correctly.
     const bom = String.fromCharCode(0xfeff);
-    const saved = await expoFiles.saveText(name, bom + csv, 'text/csv');
+    const saved = await saveFile(name, bom + csv, 'text/csv');
     return ok(saved ? `Saved ${count} transaction${count === 1 ? '' : 's'} to ${name}.` : null);
   }, [services]);
   const csvExport = useSubmit(csvAction, setCsvSaved, 0);

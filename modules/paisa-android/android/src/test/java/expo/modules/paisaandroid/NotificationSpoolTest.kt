@@ -284,6 +284,7 @@ class NotificationSpoolTest {
     assertTrue(NotificationSpool.shouldCapture(sms, null, "INR 90 credited to A/c XX1122. Never share your PIN, CVV or OTP with anyone."))
     assertFalse(NotificationSpool.shouldCapture(sms, null, "OTP 839201 for Rs.500 to be debited. Do not share OTP with anyone."))
     assertFalse(NotificationSpool.shouldCapture(sms, null, "Rs.500 will be debited. Do not share OTP 839201 with anyone."))
+    assertFalse(NotificationSpool.shouldCapture(sms, null, "Use 839201 to approve. Rs.500 will be debited. Do not share OTP with anyone."))
     assertFalse(NotificationSpool.shouldCapture(sms, null, "Use 839201 for Rs.500. Do not share OTP with anyone."))
     assertFalse(NotificationSpool.shouldCapture(sms, null, "Use 839201 to get Rs.500 debited. Do not share it with anyone."))
   }

@@ -451,7 +451,7 @@ object NotificationSpool {
     if (combined.isEmpty()) return false
     // Drop the footer before the OTP test only when money moved; a footer carrying a code stays.
     val screened =
-      if (!MONEY_MOVED_REGEX.containsMatchIn(combined)) combined
+      if (!MONEY_MOVED_REGEX.containsMatchIn(combined.replace(Regex("\\b(will|shall|to)\\s+(be\\s+)?\\w+", RegexOption.IGNORE_CASE), " "))) combined
       else NEVER_SHARE_FOOTER_REGEX.replace(combined) { if (CODE_REGEX.containsMatchIn(it.value)) it.value else " " }
     if (OTP_OR_PRIVATE_REGEX.containsMatchIn(screened)) return false
     // Chats mention "sent" or "paid" all the time; WhatsApp needs an actual amount.

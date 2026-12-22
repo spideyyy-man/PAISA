@@ -90,12 +90,23 @@ describe('bug fix regressions', () => {
     const { v, a, b, balanceOf } = await setup();
     const at = Date.parse('2026-11-19T10:00:00+05:30');
     const out = await v.ingestion.ingestObservation({ source: 'sms', sender: 'AX-SBIINB', rawText: 'Rs.250.00 debited from A/c XX1111. UPI Ref 611100000001', occurredAt: at });
-    const inc = await v.ingestion.ingestObservation({ source: 'sms', sender: 'AX-HDFCBK', rawText: 'Rs.250.00 credited to A/c XX2222. UPI Ref 622200000002', occurredAt: at });
+    const inc = await v.ingestion.ingestObservation({ source: 'sms', sender: 'AX-HDFCBK', rawText: 'Rs.250.00 credited to A/c XX2222. UPI Ref 611100000001', occurredAt: at });
     if (!out.ok || out.value.kind !== 'created_unclassified' || !inc.ok || inc.value.kind !== 'created_unclassified') throw new Error('ingest');
     const res = await v.ingestion.classifyTransaction({ transactionId: out.value.transactionId, targetType: 'transfer', counterpartyAccountId: b });
     expect(res.ok).toBe(true);
     expect(await balanceOf(a)).toBe(75000);
     expect(await balanceOf(b)).toBe(125000);
     expect((await v.ctx.repos.imports.findEvidence(inc.value.evidenceId))!.transactionId).toBe(out.value.transactionId);
+  });
+
+  test('a transfer does not swallow an unrelated credit with a different reference', async () => {
+    const { v, a, b, balanceOf } = await setup();
+    const at = Date.parse('2026-11-19T10:00:00+05:30');
+    const out = await v.ingestion.ingestObservation({ source: 'sms', sender: 'AX-SBIINB', rawText: 'Rs.250.00 debited from A/c XX1111. UPI Ref 611100000001', occurredAt: at });
+    await v.ingestion.ingestObservation({ source: 'sms', sender: 'AX-HDFCBK', rawText: 'Rs.250.00 credited to A/c XX2222. UPI Ref 622200000002', occurredAt: at });
+    if (!out.ok || out.value.kind !== 'created_unclassified') throw new Error('ingest');
+    await v.ingestion.classifyTransaction({ transactionId: out.value.transactionId, targetType: 'transfer', counterpartyAccountId: b });
+    expect(await balanceOf(a)).toBe(75000);
+    expect(await balanceOf(b)).toBe(150000);
   });
 });
