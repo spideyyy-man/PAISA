@@ -1,5 +1,5 @@
 import { Text } from 'react-native';
-import { AccountCard, Button, colors, EmptyState, ErrorState, Screen, ScreenHeader, SkeletonRows, type } from '../../design-system';
+import { AccountCard, Button, colors, EmptyState, ErrorState, Screen, ScreenHeader, SkeletonRows, type, useMoney } from '../../design-system';
 import type { OnboardingScreen } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
@@ -8,6 +8,7 @@ import { reconciliationLabel } from '../accounts/reconciliationLabel';
 /** S11 / P-07 (onboarding context). */
 export function OnboardingAccountsScreen({ navigation }: OnboardingScreen<'Accounts'>) {
   const services = useServices();
+  const money = useMoney();
   const { state, refetch } = useQuery(() => unwrap(services.accounts.listWithBalances()), ['accounts']);
   const count = state.status === 'ready' ? state.data.accounts.length : 0;
   return (
@@ -28,7 +29,7 @@ export function OnboardingAccountsScreen({ navigation }: OnboardingScreen<'Accou
       ) : null}
       {state.status === 'ready'
         ? state.data.accounts.map((a) => (
-            <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation)} onPress={() => navigation.navigate('AccountForm', { id: a.id })} />
+            <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation, money.format)} onPress={() => navigation.navigate('AccountForm', { id: a.id })} />
           ))
         : null}
     </Screen>

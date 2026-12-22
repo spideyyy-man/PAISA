@@ -8,6 +8,15 @@ import { useMotionOff } from '../motion';
 import { colors, motion, space, type } from '../tokens';
 import { Card } from './layout';
 
+/** Formatted and spoken amounts that honour "Hide amounts", for places that cannot use MoneyText. */
+export function useMoney() {
+  const hidden = usePreferences((s) => s.privacyMode);
+  return {
+    format: (value: Paise, opts?: Parameters<typeof formatPaise>[1]) => (hidden ? '₹ ••••' : formatPaise(value, opts)),
+    speak: (value: Paise) => (hidden ? 'amount hidden' : speakPaise(value)),
+  };
+}
+
 type Tone = 'income' | 'expense' | 'transfer' | 'neutral';
 
 const toneColor: Record<Tone, string> = { income: colors.lime, expense: colors.white, transfer: colors.grey, neutral: colors.white };
@@ -50,8 +59,9 @@ export function MoneyText({ value, sign = 'auto', tone = 'neutral', style, count
 
 export function MetricCard({ label, value, tone, note, onPress }: { label: string; value: Paise | number; tone?: Tone; note?: string; onPress?: () => void }) {
   const isCount = tone === undefined;
+  const money = useMoney();
   return (
-    <Card onPress={onPress} style={styles.metric} accessibilityLabel={label}>
+    <Card onPress={onPress} style={styles.metric} accessibilityLabel={`${label}, ${isCount ? value : money.speak(value as Paise)}${note ? `, ${note}` : ''}`}>
       <Text style={type.caption}>{label}</Text>
       {isCount ? (
         <Text style={type.metric}>{String(value)}</Text>

@@ -166,8 +166,8 @@ The gate is that the amount must be equal. A different amount never becomes a ca
 | Outcome | Rule |
 |---|---|
 | **Auto-link** (`link_method = auto_exact`) | Reference equal **and** amount equal **and** account equal **and** exactly one such transaction exists **and** that transaction has no other evidence from the same source. The link is reversible in Transaction details. |
-| **Review candidate** | Score ≥ 40 and not auto-linked → `match_candidates` row, evidence state `needs_review`. |
-| **Unmatched** | No candidate ≥ 40 → evidence `needs_review` (user may create a transaction or ignore it). In the CSV preview, unmatched rows can be bulk-confirmed as new transactions. |
+| **Review candidate** | Score ≥ 35 (≥ 40 when both sides carry different references) and not auto-linked → `match_candidates` row, evidence state `needs_review`. |
+| **Unmatched** | No candidate at that score → evidence `needs_review` (user may create a transaction or ignore it). In the CSV preview, unmatched rows can be bulk-confirmed as new transactions. |
 | [R] **Never** | Silently merge on a score, or auto-create transactions from SMS/notification evidence. |
 
 ### 5.3 Account resolution for evidence [R]

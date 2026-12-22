@@ -4,7 +4,7 @@ import { formatLocalDate, toLocalTime } from '../../domain/dates/localDate';
 import { merchantKeyOf, type MerchantTargetType } from '../../domain/transactions/merchantMemory';
 import { TX_TYPE_LABEL } from '../../domain/transactions/transaction';
 import type { TransactionWithEntries } from '../../application/ports/repositories';
-import { Banner, BottomSheet, Button, Card, colors, EmptyState, ErrorState, MoneyText, Screen, ScreenHeader, SelectField, SkeletonRows, space, type } from '../../design-system';
+import { Banner, BottomSheet, Button, Card, colors, EmptyState, ErrorState, MoneyText, Screen, ScreenHeader, SelectField, SkeletonRows, space, type, useMoney } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
@@ -58,6 +58,7 @@ export function ClassifyQueueScreen({ navigation }: AppScreen<'ClassifyQueue'>) 
   const [targetAcctId, setTargetAcctId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const money = useMoney();
 
   if (state.status === 'loading')
     return (
@@ -85,6 +86,9 @@ export function ClassifyQueueScreen({ navigation }: AppScreen<'ClassifyQueue'>) 
     return `${TARGET_PAST[s.targetType] ?? s.targetType}${cat ? ` · ${cat.name}` : ''}`;
   };
 
+  const defaultCategoryId = (t: MerchantTargetType) =>
+    categories.find((c) => c.kind === (t === 'income' ? 'income' : 'expense') && !c.archivedAt)?.id ?? null;
+
   const applySuggestion = async (txId: string, s: Suggest) => {
     setBusyId(txId);
     setError(null);
@@ -96,13 +100,15 @@ export function ClassifyQueueScreen({ navigation }: AppScreen<'ClassifyQueue'>) 
     });
     setBusyId(null);
     if (!res.ok) setError(res.error.message);
+    return res.ok;
   };
 
   const openSheet = (tx: TransactionWithEntries, s: Suggest | null) => {
+    const t = s?.targetType ?? (tx.type === 'unclassified_incoming' ? 'income' : 'expense');
+    setError(null);
     setSheetFor(tx.id);
-    setTargetType(s?.targetType ?? (tx.type === 'unclassified_incoming' ? 'income' : 'expense'));
-    const kind = (s?.targetType ?? 'expense') === 'income' ? 'income' : 'expense';
-    setTargetCatId(s?.categoryId ?? categories.find((c) => c.kind === kind && !c.archivedAt)?.id ?? null);
+    setTargetType(t);
+    setTargetCatId(s?.categoryId ?? defaultCategoryId(t));
     setTargetAcctId(s?.counterpartyAccountId ?? accounts.find((a) => a.id !== tx.entries[0]?.accountId)?.id ?? null);
   };
 
@@ -121,9 +127,11 @@ export function ClassifyQueueScreen({ navigation }: AppScreen<'ClassifyQueue'>) 
           </Text>
           {items.map((t) => {
             const isIncoming = t.type === 'unclassified_incoming';
-            const suggest = t.description ? memory[merchantKeyOf(t.description) ?? ''] ?? null : null;
+            const remembered = t.description ? memory[merchantKeyOf(t.description) ?? ''] ?? null : null;
+            // Memory from the opposite direction cannot be applied to this payment.
+            const suggest = remembered && TARGET_OPTIONS[isIncoming ? 'incoming' : 'outgoing'].some((o) => o.value === remembered.targetType) ? remembered : null;
             return (
-              <Card key={t.id} onPress={() => openSheet(t, suggest)} accessibilityLabel={`${t.description}${suggest ? `, ${suggestionLabel(suggest)} suggested` : ''}`}>
+              <Card key={t.id} onPress={() => openSheet(t, suggest)} accessibilityLabel={`${t.description}, ${money.speak(t.amount)}${suggest ? `, ${suggestionLabel(suggest)} suggested` : ''}`}>
                 <View style={styles.txLine}>
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={[type.bodyMedium, styles.name]} numberOfLines={1}>
@@ -159,12 +167,12 @@ export function ClassifyQueueScreen({ navigation }: AppScreen<'ClassifyQueue'>) 
             onPress={() =>
               void (async () => {
                 if (!sheetTx) return;
-                await applySuggestion(sheetTx.id, {
+                const saved = await applySuggestion(sheetTx.id, {
                   targetType,
-                  categoryId: targetType === 'expense' || targetType === 'income' ? targetCatId : null,
+                  categoryId: targetType === 'expense' || targetType === 'income' || targetType === 'refund' ? targetCatId : null,
                   counterpartyAccountId: targetType === 'transfer' || targetType === 'cash_withdrawal' || targetType === 'cash_deposit' ? targetAcctId : null,
                 });
-                setSheetFor(null);
+                if (saved) setSheetFor(null);
               })()
             }
           />
@@ -172,13 +180,13 @@ export function ClassifyQueueScreen({ navigation }: AppScreen<'ClassifyQueue'>) 
       >
         {sheetTx ? (
           <>
+            {error ? <Banner tone="danger" text={error} /> : null}
             <SelectField
               label="Classification"
               value={targetType}
               onChange={(v) => {
                 setTargetType(v);
-                if (v === 'expense' || v === 'refund') setTargetCatId(categories.find((c) => c.kind === 'expense')?.id ?? null);
-                else if (v === 'income') setTargetCatId(categories.find((c) => c.kind === 'income')?.id ?? null);
+                setTargetCatId(defaultCategoryId(v));
               }}
               options={sheetTx.type === 'unclassified_incoming' ? TARGET_OPTIONS.incoming : TARGET_OPTIONS.outgoing}
             />

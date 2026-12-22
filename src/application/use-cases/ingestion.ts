@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isLocalDate, toLocalDate, type EpochMs, type LocalDate } from '../../domain/dates/localDate';
+import { daysBetween, isLocalDate, toLocalDate, type EpochMs, type LocalDate } from '../../domain/dates/localDate';
 import { invariant, notFound, type AppError } from '../../domain/errors';
 import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
 import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe, type MatchScore } from '../../domain/matching/matchScore';
@@ -615,6 +615,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       let built;
       let categoryId: string | null = null;
       let refundOfId: string | null = null;
+      let otherId: string | null = null;
 
       if (v.targetType === 'expense' || v.targetType === 'income') {
         if (!v.categoryId) return err(invariant('category.required', 'Choose a category.'));
@@ -647,6 +648,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         const from = isIncoming ? other : primaryAccount;
         const to = isIncoming ? primaryAccount : other;
         built = buildLedgerEntries({ type: v.targetType, amount: existing.amount, from, to });
+        otherId = other.id;
       }
 
       if (!built.ok) return built;
@@ -671,6 +673,23 @@ export function ingestionUseCases(ctx: VaultContext) {
         after: { type: updated.type, categoryId: updated.categoryId, counterpartyAccountId: v.counterpartyAccountId ?? null },
         at: now,
       });
+
+      // The other side of this movement may already have been captured on its own: fold it in, or that account counts it twice.
+      if (otherId && existing.status === 'completed') {
+        const opposite = isIncoming ? 'unclassified_outgoing' : 'unclassified_incoming';
+        const gap = (d: LocalDate) => Math.abs(daysBetween(existing.localDate, d));
+        const [twin] = (await r.imports.matchPool({ accountId: otherId, amount: existing.amount, localDate: existing.localDate }))
+          .filter((t) => t.type === opposite && t.status === 'completed' && gap(t.localDate) <= 1)
+          .sort((a, b) => gap(a.localDate) - gap(b.localDate));
+        if (twin) {
+          for (const ev of await r.imports.evidenceForTransaction(twin.id)) {
+            await r.imports.setEvidenceState(ev.id, { state: 'linked', transactionId: updated.id, linkMethod: 'user_confirmed' }, now);
+            await r.audit.record({ id: ids.uuid(), entityType: 'evidence', entityId: ev.id, action: 'update', reason: 'merged_into_transfer', before: { transactionId: twin.id }, after: { transactionId: updated.id }, at: now });
+          }
+          await r.transactions.softDelete(twin.id, 'merged_into_transfer', now);
+          await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: twin.id, action: 'delete', reason: 'merged_into_transfer', at: now });
+        }
+      }
       return ok(updated);
     });
 

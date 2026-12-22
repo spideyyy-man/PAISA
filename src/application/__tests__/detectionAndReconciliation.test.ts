@@ -236,7 +236,7 @@ describe('Notification parsers, Share-to-Paisa receipt ingestion, Reconciliation
     });
     expect(repeatSameDay.ok && repeatSameDay.value.kind === 'duplicate_ignored').toBe(true);
 
-    // Identical amount + merchant on an adjacent calendar date remains a distinct transaction
+    // Identical amount on an adjacent date with no reference cannot be told apart from a repeat: the user decides
     const nextDay = await v.ingestion.ingestObservation({
       source: 'share_intent',
       rawText: 'Paid ₹250.00 to PG',
@@ -249,7 +249,9 @@ describe('Notification parsers, Share-to-Paisa receipt ingestion, Reconciliation
         merchant: 'PG',
       },
     });
-    expect(nextDay.ok && nextDay.value.kind === 'created_unclassified').toBe(true);
+    expect(nextDay.ok && nextDay.value.kind === 'needs_review_candidates').toBe(true);
+    if (!nextDay.ok || nextDay.value.kind !== 'needs_review_candidates') throw new Error('review');
+    expect((await v.ingestion.confirmEvidenceAccount({ evidenceId: nextDay.value.evidenceId, accountId: acc.value.id })).ok).toBe(true);
 
     // Non-completed share_intent ('pending' and 'failed') records provisional items without changing confirmed balance
     const pendingShare = await v.ingestion.ingestObservation({

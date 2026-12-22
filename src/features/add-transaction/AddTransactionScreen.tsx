@@ -4,17 +4,18 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { fromLocalDateTime, toLocalDate, toLocalTime, type LocalDate } from '../../domain/dates/localDate';
 import type { AppError } from '../../domain/errors';
-import { formatPaise, paiseToInput, parsePaise, type Paise } from '../../domain/money/paise';
-import type { Transaction } from '../../domain/transactions/transaction';
+import { paiseToInput, parsePaise, type Paise } from '../../domain/money/paise';
+import { isUnclassified, type Transaction } from '../../domain/transactions/transaction';
 import { err, type Result } from '../../shared/result';
 import {
   AmountInput, Banner, BottomSheet, Button, Card, Checkbox, colors, DateField, Dialog, ListRow, Screen, ScreenHeader, Segmented, SelectField,
-  SkeletonRows, space, TextField, TimeField, type, type SelectOption,
+  SkeletonRows, space, TextField, TimeField, type, type SelectOption, useMoney,
 } from '../../design-system';
 import type { AppStackParams } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { useSubmit } from '../../app/useSubmit';
 import { moneyError } from '../shared/moneyError';
+import { useDiscardGuard } from '../shared/useDiscardGuard';
 import { useAddFormData } from './useAddFormData';
 
 type Kind = 'expense' | 'income' | 'transfer' | 'refund';
@@ -47,12 +48,13 @@ const isMove = (t: string): t is Move => t === 'transfer' || t === 'cash_withdra
 function AddForm({ data, editId, initial }: { data: Ready; editId?: string; initial: AppStackParams['AddTransaction'] }) {
   const navigation = useNavigation<NativeStackNavigationProp<AppStackParams>>();
   const services = useServices();
+  const money = useMoney();
   const [{ now, tz }] = useState(() => ({ now: Date.now(), tz: -new Date().getTimezoneOffset() }));
   const t = data.editing;
   const original = t ? null : data.original;
   const fallbackAccount = initial?.accountId ?? data.defaultAccountId ?? data.accounts[0]?.id ?? null;
 
-  const [kind, setKind] = useState<Kind>(t ? (isMove(t.type) ? 'transfer' : (t.type as Kind)) : original ? 'refund' : (initial?.type ?? 'expense'));
+  const [kind, setKind] = useState<Kind>(t ? (isMove(t.type) ? 'transfer' : t.type === 'unclassified_incoming' ? 'income' : t.type === 'unclassified_outgoing' ? 'expense' : (t.type as Kind)) : original ? 'refund' : (initial?.type ?? 'expense'));
   const [move, setMove] = useState<Move>(t && isMove(t.type) ? t.type : 'transfer');
   const [amount, setAmount] = useState(t ? paiseToInput(t.amount) : '');
   const [description, setDescription] = useState(t?.description ?? '');
@@ -82,6 +84,11 @@ function AddForm({ data, editId, initial }: { data: Ready; editId?: string; init
   }, [refundOf, editId, services]);
   const refundable = refundOf && !editId && refundableFor?.id === refundOf.id ? refundableFor.amount : null;
 
+
+  // An unclassified payment gets its category in the classify queue, not here.
+  const unclassified = !!t && isUnclassified(t.type);
+  const form = JSON.stringify([kind, move, amount, description, accountId, fromId, toId, categoryId, date, time, reference, notes, fee, pending, refundOf?.id]);
+  const [initialForm] = useState(form);
 
   const accounts = data.accounts;
   const byId = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
@@ -127,6 +134,8 @@ function AddForm({ data, editId, initial }: { data: Ready; editId?: string; init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmedDupe]);
 
+  const discardDialog = useDiscardGuard(form !== initialForm && !success);
+
   const parsedAmount = parsePaise(amount);
   const exceedsRefund = kind === 'refund' && refundable !== null && parsedAmount.ok && parsedAmount.value > refundable;
 
@@ -148,7 +157,7 @@ function AddForm({ data, editId, initial }: { data: Ready; editId?: string; init
       {kind === 'refund' ? (
         <Card onPress={editId ? undefined : () => setPickOriginal(true)} accessibilityLabel="Choose the original purchase">
           {refundOf ? (
-            <ListRow icon="undo-2" title={`Refund of ${refundOf.description}`} detail={refundable !== null ? `${formatPaise(refundable)} left to refund of ${formatPaise(refundOf.amount)}` : formatPaise(refundOf.amount)} right={editId ? <View /> : undefined} />
+            <ListRow icon="undo-2" title={`Refund of ${refundOf.description}`} detail={refundable !== null ? `${money.format(refundable)} left to refund of ${money.format(refundOf.amount)}` : money.format(refundOf.amount)} right={editId ? <View /> : undefined} />
           ) : (
             <ListRow icon="undo-2" title="Link the original purchase" detail="Recommended: the refund then reduces that category's spending" />
           )}
@@ -175,7 +184,7 @@ function AddForm({ data, editId, initial }: { data: Ready; editId?: string; init
         <>
           <TextField label={kind === 'income' ? 'From / description' : 'Merchant / description'} value={description} onChangeText={setDescription} error={fieldErrors.description} maxLength={120} placeholder={kind === 'income' ? 'Salary' : 'Swiggy'} />
           <SelectField label={kind === 'income' ? 'Received in' : kind === 'refund' ? 'Refunded to' : 'Paid from'} value={accountId} onChange={setAccountId} options={accountOptions()} error={fieldErrors.accountId} />
-          {kind !== 'refund' || !refundOf ? (
+          {!unclassified && (kind !== 'refund' || !refundOf) ? (
             <SelectField label="Category" value={categoryId} onChange={setCategoryId} options={categories.map((c) => ({ value: c.id, label: c.name, icon: c.icon as never }))} error={fieldErrors.categoryId} />
           ) : null}
         </>
@@ -190,10 +199,11 @@ function AddForm({ data, editId, initial }: { data: Ready; editId?: string; init
       {!editId ? <Checkbox checked={pending} onChange={setPending} label="Still pending (not yet in my balance)" /> : null}
       {formError && !dupes.length ? <Banner tone="danger" text={formError} /> : null}
 
+      {discardDialog}
       <Dialog
         visible={dupes.length > 0}
         title="Possible duplicate"
-        body={`You already have ${dupes.length === 1 ? 'a transaction' : `${dupes.length} transactions`} for ${parsedAmount.ok ? formatPaise(parsedAmount.value) : 'this amount'} on this account within a day: ${dupes.map((d) => d.description).join(', ')}.`}
+        body={`You already have ${dupes.length === 1 ? 'a transaction' : `${dupes.length} transactions`} for ${parsedAmount.ok ? money.format(parsedAmount.value) : 'this amount'} on this account within a day: ${dupes.map((d) => d.description).join(', ')}.`}
         confirmLabel="Save anyway"
         cancelLabel="Review"
         onCancel={() => { const id = dupes[0]?.id; setDupes([]); if (id) navigation.navigate('TransactionDetails', { id }); }}
@@ -207,7 +217,7 @@ function AddForm({ data, editId, initial }: { data: Ready; editId?: string; init
               <Pressable key={t.id} accessibilityRole="button" onPress={() => void services.transactions.details(t.id).then((r) => { if (r.ok) { setRefundOf(r.value); setAccountId(r.value.entries[0]?.accountId ?? accountId); } setPickOriginal(false); })} style={{ minHeight: 56, justifyContent: 'center' }}>
                 <Text style={type.bodyMedium}>{t.description}</Text>
                 <Text style={type.caption}>
-                  {t.localDate} · {formatPaise(t.amount)}
+                  {t.localDate} · {money.format(t.amount)}
                 </Text>
               </Pressable>
             ))

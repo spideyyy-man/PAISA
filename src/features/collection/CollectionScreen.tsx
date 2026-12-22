@@ -77,8 +77,8 @@ export function CollectionScreen() {
   };
 
   return (
-    <Screen footer={onboarding ? <Button label="Continue" arrow="forward" onPress={() => navigation.navigate('Review')} /> : undefined}>
-      <ScreenHeader title="Transaction collection" onBack={navigation.goBack} subtitle={onboarding ? 'Step 3 of 3' : undefined} />
+    <Screen footer={onboarding ? <Button label="Done" onPress={() => navigation.goBack()} /> : undefined}>
+      <ScreenHeader title="Transaction collection" onBack={navigation.goBack} subtitle={onboarding ? 'Optional' : undefined} />
       <Text style={[type.body, { color: colors.grey }]}>Choose how transactions get into Paisa. Everything stays on this phone.</Text>
       {error ? <Banner tone="danger" text={error} /> : null}
       {state.status !== 'ready' ? (

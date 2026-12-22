@@ -2,12 +2,12 @@ import { useCallback, useMemo, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { formatLocalDate, toLocalDate, type LocalDate } from '../../domain/dates/localDate';
 import type { AppError } from '../../domain/errors';
-import { formatPaise, parsePaise } from '../../domain/money/paise';
+import { parsePaise } from '../../domain/money/paise';
 import type { ReconciliationView } from '../../application/use-cases/reconciliation';
 import { err, type Result } from '../../shared/result';
 import {
   Banner, BottomSheet, Button, Card, colors, DateField, EmptyState, ErrorState, ListRow, MoneyText, Screen, ScreenHeader,
-  SectionHeader, SelectField, SkeletonRows, space, TextField, type,
+  SectionHeader, SelectField, SkeletonRows, space, TextField, type, useMoney,
 } from '../../design-system';
 import { nextNonce, type AppScreen } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
@@ -18,6 +18,7 @@ import { moneyError } from '../shared/moneyError';
 /** S43 / P-31. Compares statement balance on a date with Paisa's calculated balance and resolves differences auditably. */
 export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
   const services = useServices();
+  const money = useMoney();
   const [accountId, setAccountId] = useState<string | null>(route.params?.accountId ?? null);
   const [statementDate, setStatementDate] = useState<LocalDate>(() => services.summaries.today());
   const [balanceText, setBalanceText] = useState('');
@@ -42,6 +43,7 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
         openDiffs,
         history: historyRes?.ok ? historyRes.value.records : [],
         unmatched: counts.unmatchedEvidence + counts.openDuplicates,
+        unmatchedEvidence: counts.unmatchedEvidence,
         unclassified: unclassified.filter((t) => t.entries.some((e) => e.accountId === targetId)).length,
       };
     },
@@ -170,23 +172,18 @@ export function ReconcileScreen({ navigation, route }: AppScreen<'Reconcile'>) {
               {selectedAccount.bankBalanceSource === 'user_entered' ? 'entered by you, not verified' : `from ${selectedAccount.bankBalanceSource ?? 'an observation'}`}
               {selectedAccount.bankBalanceAt ? ` · as of ${formatLocalDate(toLocalDate(selectedAccount.bankBalanceAt, -new Date().getTimezoneOffset()))}` : ''}
             </Text>
-            <Text style={type.captionMedium}>{formatPaise(selectedAccount.bankBalance)}</Text>
+            <Text style={type.captionMedium}>{money.format(selectedAccount.bankBalance)}</Text>
           </View>
         ) : null}
         <Text style={type.caption}>
-          {lastReconciled ? `Last reconciled ${formatLocalDate(lastReconciled.statementDate)} at ${formatPaise(lastReconciled.displayStatement)}` : 'Not reconciled yet'}
+          {lastReconciled ? `Last reconciled ${formatLocalDate(lastReconciled.statementDate)} at ${money.format(lastReconciled.displayStatement)}` : 'Not reconciled yet'}
         </Text>
         <Text style={type.caption}>{state.data.unclassified} unclassified on this account</Text>
         {state.data.unmatched > 0 ? (
           <Button
             label={`See ${state.data.unmatched} unmatched items`}
             variant="ghost"
-            onPress={() =>
-              navigation.navigate('MainTabs', {
-                screen: 'Transactions',
-                params: { nonce: Date.now(), filters: { types: ['unclassified_incoming', 'unclassified_outgoing'], accountIds: resolvedAccountId ? [resolvedAccountId] : [], label: 'Unassigned on this account' } },
-              })
-            }
+            onPress={() => navigation.navigate(state.data.unmatchedEvidence > 0 ? 'UnmatchedReview' : 'DuplicateReview')}
           />
         ) : null}
         <Button label="Add a missing transaction" variant="ghost" onPress={() => navigation.navigate('AddTransaction', { accountId: resolvedAccountId ?? undefined })} />

@@ -144,6 +144,15 @@ export class SqlAccountRepository implements AccountRepository {
     return (r?.n ?? 0) > 0;
   }
 
+  async openingCorrections(accountId: string): Promise<Paise> {
+    const r = await this.db.get<{ n: number }>(
+      `SELECT COALESCE(SUM(le.amount_paise), 0) AS n FROM ledger_entries le JOIN transactions t ON t.id = le.transaction_id
+        WHERE le.account_id = ? AND t.adjustment_reason = 'opening_balance_correction' AND t.status = 'completed' AND t.deleted_at IS NULL`,
+      [accountId],
+    );
+    return (r?.n ?? 0) as Paise;
+  }
+
   /** FINANCIAL_RULES §2.1, computed in SQL. `asOf` limits postings to that local date (reconciliation). */
   async balances(asOf?: LocalDate): Promise<AccountBalance[]> {
     const rows = await this.db.all<{ id: string; calculated: number; pending: number }>(
@@ -263,6 +272,10 @@ export class SqlPaymentSourceRepository implements PaymentSourceRepository {
       'INSERT INTO payment_sources (id, name, kind, package_name, last_used_at, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)',
       [s.id, s.name, s.kind, s.packageName ?? null, s.lastUsedAt ?? null, now, now],
     );
+  }
+
+  async update(id: string, patch: Pick<PaymentSource, 'name' | 'kind'>, now: EpochMs) {
+    await this.db.run('UPDATE payment_sources SET name = ?, kind = ?, updated_at = ? WHERE id = ?', [patch.name, patch.kind, now, id]);
   }
 
   async setMappings(sourceId: string, mappings: PaymentSource['mappings'], ids: () => string, now: EpochMs) {

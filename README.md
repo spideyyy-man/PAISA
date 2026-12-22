@@ -2,6 +2,13 @@
 
 Local-first Android personal finance tracker for 2–3 independent users on one phone. React Native + TypeScript on Expo SDK 58, Kotlin native module for crypto, SQLCipher-encrypted SQLite, INR stored as integer paise.
 
+**Download:** [latest release](https://github.com/spideyyy-man/PAISA/releases/latest).
+
+- `paisa-<version>.apk`: install from your phone's browser. No SMS or notification capture.
+- `paisa-<version>-autocapture.apk`: bank SMS and payment-notification capture. Install over USB (`adb install`), because Play Protect blocks it when sideloaded.
+
+Both are signed with the same key, so one can replace the other without losing data.
+
 Start with [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## Requirements

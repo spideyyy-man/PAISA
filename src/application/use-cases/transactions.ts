@@ -102,6 +102,9 @@ export function transactionUseCases(ctx: VaultContext) {
     return null;
   }
 
+  /** An edit that keeps the same account may post to it even after it was archived. */
+  const keeping = (a: Account, oldId: string | undefined): Account => (a.id === oldId ? { ...a, archivedAt: null } : a);
+
   function newTx(partial: Pick<Transaction, 'type' | 'status' | 'amount' | 'description' | 'occurredAt' | 'tzOffsetMin'> & Partial<Transaction>): Transaction {
     const now = clock.now();
     return {
@@ -243,9 +246,11 @@ export function transactionUseCases(ctx: VaultContext) {
         const account = await loadAccount(r, v.accountId ?? before.entries[0]!.accountId);
         if (!account.ok) return account;
         categoryId = v.categoryId ?? before.categoryId;
-        const catErr = await checkCategory(r, categoryId!, before.type);
-        if (catErr) return err(catErr);
-        ledger = { type: before.type, amount: v.amount as Paise, account: account.value };
+        if (categoryId !== before.categoryId) {
+          const catErr = await checkCategory(r, categoryId!, before.type);
+          if (catErr) return err(catErr);
+        }
+        ledger = { type: before.type, amount: v.amount as Paise, account: keeping(account.value, before.entries[0]!.accountId) };
         if (before.type === 'expense') {
           const refunded = await r.transactions.refundedTotal(before.id);
           if (v.amount < refunded) return err(invariant('refund.exceeds', 'This expense has refunds larger than the new amount.'));
@@ -258,14 +263,16 @@ export function transactionUseCases(ctx: VaultContext) {
         if (!before.refundOfId) {
           categoryId = v.categoryId ?? before.categoryId;
           if (!categoryId) return err(invariant('category.required', 'Choose an expense category for this refund.'));
-          const catErr = await checkCategory(r, categoryId, 'expense');
-          if (catErr) return err(catErr);
+          if (categoryId !== before.categoryId) {
+            const catErr = await checkCategory(r, categoryId, 'expense');
+            if (catErr) return err(catErr);
+          }
         }
-        ledger = { type: 'refund', amount: v.amount as Paise, account: account.value };
+        ledger = { type: 'refund', amount: v.amount as Paise, account: keeping(account.value, before.entries[0]!.accountId) };
       } else if (before.type === 'unclassified_incoming' || before.type === 'unclassified_outgoing') {
         const account = await loadAccount(r, v.accountId ?? before.entries[0]!.accountId);
         if (!account.ok) return account;
-        ledger = { type: before.type, amount: v.amount as Paise, account: account.value };
+        ledger = { type: before.type, amount: v.amount as Paise, account: keeping(account.value, before.entries[0]!.accountId) };
       } else {
         const fromId = v.fromAccountId ?? before.entries.find((e) => e.amount < 0)!.accountId;
         const toId = v.toAccountId ?? before.entries.find((e) => e.amount > 0)!.accountId;
@@ -273,7 +280,11 @@ export function transactionUseCases(ctx: VaultContext) {
         if (!from.ok) return from;
         const to = await loadAccount(r, toId);
         if (!to.ok) return to;
-        ledger = { type: before.type, amount: v.amount as Paise, from: from.value, to: to.value };
+        ledger = {
+          type: before.type, amount: v.amount as Paise,
+          from: keeping(from.value, before.entries.find((e) => e.amount < 0)!.accountId),
+          to: keeping(to.value, before.entries.find((e) => e.amount > 0)!.accountId),
+        };
       }
       const built = buildLedgerEntries(ledger);
       if (!built.ok) return built;
@@ -284,6 +295,18 @@ export function transactionUseCases(ctx: VaultContext) {
       };
       await r.transactions.replace(after, attach(after, built.value));
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: after.id, action: 'update', before, after, at: after.updatedAt });
+      // A transfer's fee is paid by its source account on the same day, so it follows the transfer.
+      if ('from' in ledger && (ledger.from.id !== before.entries.find((e) => e.amount < 0)!.accountId || after.occurredAt !== before.occurredAt)) {
+        for (const child of await r.transactions.children(before.id)) {
+          const fee = (await r.transactions.findById(child.id))!;
+          const feeEntries = buildLedgerEntries({ type: 'expense', amount: fee.amount, account: ledger.from });
+          if (!feeEntries.ok) throw new Error(feeEntries.error.message);
+          const { entries: _feeOld, ...feeTx } = fee;
+          const moved: Transaction = { ...feeTx, occurredAt: after.occurredAt, tzOffsetMin: after.tzOffsetMin, localDate: after.localDate, updatedAt: after.updatedAt };
+          await r.transactions.replace(moved, attach(moved, feeEntries.value));
+          await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: fee.id, action: 'update', reason: 'transfer_edited', before: fee, after: moved, at: after.updatedAt });
+        }
+      }
       return ok(after);
     }).then(emitted);
   }

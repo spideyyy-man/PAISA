@@ -27,7 +27,8 @@ export type CandidateTx = {
 export type MatchSignal = 'reference' | 'account' | 'date_1d' | 'date_3d' | 'direction' | 'merchant';
 export type MatchScore = { score: number; signals: MatchSignal[] };
 
-export const REVIEW_THRESHOLD = 40;
+/** 35 = amount + account + date + direction: enough to ask before posting a second time. */
+export const REVIEW_THRESHOLD = 35;
 
 const debitTypes: readonly TxType[] = ['expense', 'transfer', 'cash_withdrawal', 'unclassified_outgoing'];
 const creditTypes: readonly TxType[] = ['income', 'refund', 'cash_deposit', 'transfer', 'unclassified_incoming'];
@@ -97,7 +98,8 @@ export function decideMatch(
   if (exact.length === 1 && !exact[0]!.c.hasEvidenceFromSameSource && (e.isReversal || exact[0]!.s.signals.includes('direction'))) return { kind: 'auto_link', transactionId: exact[0]!.c.id };
 
   const review = scored
-    .filter((x) => x.s.score >= REVIEW_THRESHOLD)
+    // Two different references are evidence of two payments, so those need a stronger match.
+    .filter((x) => x.s.score >= (e.reference && x.c.reference && e.reference !== x.c.reference ? 40 : REVIEW_THRESHOLD))
     .sort((a, b) => b.s.score - a.s.score)
     .map((x) => ({ transactionId: x.c.id, score: x.s }));
   return review.length ? { kind: 'review', candidates: review } : { kind: 'unmatched' };

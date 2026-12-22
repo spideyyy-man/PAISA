@@ -26,7 +26,7 @@ export function OnboardingReviewScreen({ navigation }: OnboardingScreen<'Review'
 
   return (
     <Screen footer={<Button label="Finish setup" arrow="forward" onPress={finish} success={done} />}>
-      <ScreenHeader title="Review" onBack={navigation.goBack} subtitle="Everything can be changed later" />
+      <ScreenHeader title="Review" onBack={navigation.goBack} subtitle="Step 2 of 2 · everything can be changed later" />
       {state.status !== 'ready' ? (
         <SkeletonRows count={3} />
       ) : (
@@ -47,7 +47,7 @@ export function OnboardingReviewScreen({ navigation }: OnboardingScreen<'Review'
             <Text style={type.body}>
               Manual entry: {state.data.health.find((h) => h.source === 'manual')?.enabled ? 'on' : 'off'}. Statement import: {state.data.health.find((h) => h.source === 'csv_import')?.enabled ? 'on' : 'off'}.
             </Text>
-            <Text style={[type.caption, { color: colors.grey, marginTop: 4 }]}>SMS and notification reading are not available in this version.</Text>
+            <Text style={[type.caption, { color: colors.grey, marginTop: 4 }]}>Bank SMS: {state.data.health.find((h) => h.source === 'sms')?.enabled ? 'on' : 'off'}. Payment alerts: {state.data.health.find((h) => h.source === 'notification')?.enabled ? 'on' : 'off'}.</Text>
           </Card>
         </>
       )}

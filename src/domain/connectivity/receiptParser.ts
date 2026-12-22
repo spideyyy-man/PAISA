@@ -1,6 +1,7 @@
 import { isLocalDate, type LocalDate } from '../dates/localDate';
 import { parsePaise, type Paise } from '../money/paise';
 import { normalizeReference, type TxStatus } from '../transactions/transaction';
+import { PAID_YOU_RE } from './observationParsers';
 
 export const RECEIPT_PARSER_VERSION = 'receipt-3';
 export const MAX_SHARE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -224,7 +225,10 @@ function clauseHasAmount(clause: string, amount: Paise): boolean {
  * carries the chosen amount decides, and if it is unclear too the user must choose.
  */
 function detectDirection(text: string, promoStripped: string, amount: Paise | null): 'debit' | 'credit' | null {
-  const sign = (c: string) => ({ debit: DEBIT_WORD_RE.test(c), credit: CREDIT_WORD_RE.test(c) });
+  const sign = (c: string) => {
+    const s = c.replace(PAID_YOU_RE, 'received');
+    return { debit: DEBIT_WORD_RE.test(s), credit: CREDIT_WORD_RE.test(s) };
+  };
   const primary = paymentClausesOf(text);
   const pick = (list: string[]) => {
     const debit = list.some((c) => sign(c).debit);

@@ -62,7 +62,7 @@ export function RecoveryCodeScreen({ navigation }: { navigation?: NavLike }) {
     }
     set({ pendingRecoveryCode: null });
     if (navigation?.canGoBack()) navigation.goBack();
-    else navigation?.replace?.('Intro');
+    else navigation?.replace?.(useSession.getState().status === 'signedIn' ? 'MainTabs' : 'Intro');
   };
 
   return (

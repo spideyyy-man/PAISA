@@ -278,6 +278,25 @@ class NotificationSpoolTest {
   }
 
   @Test
+  fun neverShareFootersDoNotHideBankAlertsButOtpsStayBlocked() {
+    val sms = NotificationSpool.SMS_PREFIX + "AX-HDFCBK"
+    assertTrue(NotificationSpool.shouldCapture(sms, null, "Rs.500.00 debited from A/c XX1122. Do not share OTP with anyone."))
+    assertTrue(NotificationSpool.shouldCapture(sms, null, "INR 90 credited to A/c XX1122. Never share your PIN, CVV or OTP with anyone."))
+    assertFalse(NotificationSpool.shouldCapture(sms, null, "OTP 839201 for Rs.500 to be debited. Do not share OTP with anyone."))
+    assertFalse(NotificationSpool.shouldCapture(sms, null, "Rs.500 will be debited. Do not share OTP 839201 with anyone."))
+    assertFalse(NotificationSpool.shouldCapture(sms, null, "Use 839201 for Rs.500. Do not share OTP with anyone."))
+    assertFalse(NotificationSpool.shouldCapture(sms, null, "Use 839201 to get Rs.500 debited. Do not share it with anyone."))
+  }
+
+  @Test
+  fun whatsappNeedsAnAmountNextToTheCurrency() {
+    assertFalse(NotificationSpool.shouldCapture("com.whatsapp", "Ravi", "I sent the photos, did you get them?"))
+    assertFalse(NotificationSpool.shouldCapture("com.whatsapp", "Ravi", "hours of fun, paid in full"))
+    assertTrue(NotificationSpool.shouldCapture("com.whatsapp", "Ravi", "You received ₹250 from Ravi"))
+    assertTrue(NotificationSpool.shouldCapture("com.whatsapp", "WhatsApp Pay", "Rs. 1,000 sent to Meena"))
+  }
+
+  @Test
   fun bankSmsSendersAreCapturedAndEverythingElseIsDropped() {
     assertTrue(NotificationSpool.isBankSmsSender("AX-HDFCBK"))
     assertTrue(NotificationSpool.isBankSmsSender("vm-sbiinb-s"))

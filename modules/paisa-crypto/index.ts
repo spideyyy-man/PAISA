@@ -1,4 +1,4 @@
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule } from 'expo';
 import type { CryptoPort } from '../../src/application/ports/platform';
 import type { KdfParams } from '../../src/application/ports/repositories';
 

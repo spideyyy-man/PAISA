@@ -7,7 +7,7 @@ import { isMovement, TX_STATUS_LABEL, TX_TYPE_LABEL, type TxStatus, type TxType 
 import { Icon } from '../icons';
 import { colors, radius, size, space, type } from '../tokens';
 import { StatusBadge } from './feedback';
-import { MoneyText } from './money';
+import { MoneyText, useMoney } from './money';
 
 export type TransactionRowData = {
   id: string;
@@ -39,6 +39,7 @@ export const TransactionRow = memo(function TransactionRow({
   showDate?: boolean;
   confirm?: RowConfirm;
 }) {
+  const money = useMoney();
   const movement = isMovement(item.type) && item.signedAmount === 0;
   const muted = item.status === 'failed' || item.status === 'reversed';
   const time = toLocalTime(item.occurredAt, item.tzOffsetMin);
@@ -49,7 +50,7 @@ export const TransactionRow = memo(function TransactionRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${TX_TYPE_LABEL[item.type]}${statusText}: ${item.description}. ${meta}`}
+      accessibilityLabel={`${TX_TYPE_LABEL[item.type]}${statusText}: ${item.description}. ${money.speak(movement ? item.amount : item.signedAmount)}. ${meta}`}
       onPress={() => onPress(item.id)}
       style={({ pressed }) => [styles.row, pressed && styles.pressed]}
     >
@@ -101,12 +102,13 @@ export function AccountCard({
   name: string; kind: AccountKind; institution: string | null; last4: string | null; balance: Paise; pending: Paise;
   reconciliation: { label: string; tone: 'ok' | 'warning' | 'none' }; onPress: () => void; archived?: boolean;
 }) {
+  const money = useMoney();
   const sub = [institution, ACCOUNT_KIND_LABEL[kind], last4 ? `••${last4}` : null].filter(Boolean).join(' · ');
   const reconColor = reconciliation.tone === 'warning' ? colors.warning : reconciliation.tone === 'ok' ? colors.lime : colors.grey;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${name}, ${sub}. ${kind === 'credit_card' ? 'Outstanding' : 'Calculated balance'}. ${reconciliation.label}`}
+      accessibilityLabel={`${name}, ${sub}. ${kind === 'credit_card' ? 'Outstanding' : 'Calculated balance'} ${money.speak(balance)}${pending !== 0 ? `, pending ${money.speak(pending)}` : ''}. ${reconciliation.label}`}
       onPress={onPress}
       style={({ pressed }) => [styles.account, pressed && styles.pressed, archived && { opacity: 0.6 }]}
     >

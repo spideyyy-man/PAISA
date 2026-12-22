@@ -17,6 +17,11 @@ export type Platform = {
 
 let platform: Platform | null = null;
 let backgroundedAt: number | null = null;
+/** An unconfirmed recovery code held in memory only, so a lock does not lose it (never persisted). */
+let heldCode: { userId: string; code: string } | null = null;
+/** Set while a system file picker is open: coming back from it must not auto-lock, up to this limit. */
+let pickerGrace = false;
+const PICKER_LIMIT_MS = 10 * 60_000;
 /** Monotonic generation counter: fences in-flight async operations across lock, signOut, switchUser, and boot. */
 let sessionEpoch = 0;
 
@@ -92,7 +97,9 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
       await vault.db.close().catch(() => undefined);
       return;
     }
-    useSession.getState().set({ vault, services, pendingRecoveryCode: recoveryCode ?? null, status: onboarded ? 'signedIn' : 'onboarding' });
+    const held = heldCode?.userId === vault.userId ? heldCode.code : null;
+    if (held) heldCode = null;
+    useSession.getState().set({ vault, services, pendingRecoveryCode: recoveryCode ?? held, status: onboarded ? 'signedIn' : 'onboarding' });
   } catch (e) {
     services.events.clear();
     await vault.db.close().catch(() => undefined);
@@ -109,24 +116,34 @@ async function closeVault(): Promise<VaultHandle | null> {
   return vault;
 }
 
+/** A shared receipt nobody has saved yet must not show up under the next profile. */
+async function forgetSessionLeftovers(): Promise<void> {
+  heldCode = null;
+  await paisaAndroid.clearPendingShare().catch(() => undefined);
+}
+
 /** Sign out: remove the Remember Me key, close the vault, clear every store (SECURITY_MODEL §9.5). */
 export async function signOut(): Promise<void> {
   const { auth } = useSession.getState();
   const vault = await closeVault();
   if (vault && auth) await auth.signOut(vault.userId);
+  await forgetSessionLeftovers();
   useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: vault?.userId ?? null });
 }
 
 /** Lock keeps the session (Remember Me) but drops the vault from memory. */
 export async function lock(): Promise<void> {
+  const code = useSession.getState().pendingRecoveryCode;
   const vault = await closeVault();
-  useSession.getState().set({ vault: null, services: null, status: vault?.rememberMe ? 'locked' : 'signedOut', preferredUserId: vault?.userId ?? null });
+  if (vault) heldCode = code ? { userId: vault.userId, code } : null;
+  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: vault?.rememberMe ? 'locked' : 'signedOut', preferredUserId: vault?.userId ?? null });
 }
 
 /** Switch user: close this vault but keep its saved sign-in, then show the user picker. */
 export async function switchUser(): Promise<void> {
   await closeVault();
-  useSession.getState().set({ vault: null, services: null, status: 'signedOut', preferredUserId: null });
+  await forgetSessionLeftovers();
+  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: null });
 }
 
 export async function unlockRemembered(userId: string): Promise<boolean> {
@@ -159,10 +176,23 @@ export function watchAppState(): () => void {
     if (state === 'active' && backgroundedAt) {
       const elapsed = Date.now() - backgroundedAt;
       backgroundedAt = null;
-      if (elapsed > usePreferences.getState().autoLockMinutes * 60_000) void lock();
+      const limit = usePreferences.getState().autoLockMinutes * 60_000;
+      const allowed = pickerGrace ? Math.max(limit, PICKER_LIMIT_MS) : limit;
+      pickerGrace = false;
+      if (elapsed > allowed) void lock();
     }
   });
   return () => sub.remove();
+}
+
+async function withPicker<T>(open: () => Promise<T>): Promise<T> {
+  pickerGrace = true;
+  try {
+    return await open();
+  } finally {
+    // Android may deliver the picker result before 'active'; then the AppState handler consumes the grace.
+    if (backgroundedAt === null) pickerGrace = false;
+  }
 }
 
 const notSignedIn: AppError = { code: 'storage', message: 'Not signed in.' };
@@ -182,7 +212,8 @@ export async function exportBackup(password: string): Promise<Result<{ fileName:
   if (!auth || !vault || !services || !platform) return err(notSignedIn);
   const b = await auth.exportBackup({ userId: vault.userId, password, db: vault.db, appVersion: platform.appVersion });
   if (!b.ok) return b;
-  const saved = await platform.files.saveText(b.value.fileName, b.value.text, BACKUP_MIME);
+  const { files } = platform;
+  const saved = await withPicker(() => files.saveText(b.value.fileName, b.value.text, BACKUP_MIME));
   if (!saved) return ok(null);
   await services.catalog.recordBackup({ kind: 'export', fileName: b.value.fileName, sizeBytes: b.value.sizeBytes, sha256: b.value.sha256, schemaVersion: b.value.schemaVersion, appVersion: platform.appVersion });
   return ok({ fileName: b.value.fileName });
@@ -191,12 +222,14 @@ export async function exportBackup(password: string): Promise<Result<{ fileName:
 /** Opens the system picker for a backup or statement file. Android rarely knows a MIME type for .paisabackup, so backups accept any file and are validated after reading. */
 export async function pickFile(kind: 'backup' | 'csv'): Promise<{ name: string; text: string; size: number } | null> {
   if (!platform) return null;
-  return platform.files.pickText(kind === 'csv' ? ['text/csv', 'text/comma-separated-values', 'text/plain', 'application/vnd.ms-excel'] : ['*/*']);
+  const { files } = platform;
+  return withPicker(() => files.pickText(kind === 'csv' ? ['text/csv', 'text/comma-separated-values', 'text/plain', 'application/vnd.ms-excel'] : ['*/*']));
 }
 
 export async function pickPdf(): Promise<{ name: string; uri: string; size: number } | null> {
   if (!platform?.files.pickUri) return null;
-  return platform.files.pickUri(['application/pdf']);
+  const { files } = platform;
+  return withPicker(() => files.pickUri!(['application/pdf']));
 }
 
 /** W5, signed in: replace my data. On success the app re-enters the restored vault. */
@@ -237,6 +270,10 @@ export async function deleteMyData(password: string): Promise<Result<void, AppEr
   const deletedUserId = vault.userId;
   const r = await auth.deleteUser({ userId: deletedUserId, password, closeCurrent: async () => void (await closeVault()) });
   if (!r.ok) return r;
+  await forgetSessionLeftovers();
+  // The reminder body can name this user's accounts; the next profile's Home screen reschedules its own.
+  await paisaAndroid.cancelDailyReminder().catch(() => undefined);
+  await paisaAndroid.cancelAllNotifications().catch(() => undefined);
   const currentOwner = await paisaAndroid.getNotificationOwnerUserId().catch(() => null);
   if (currentOwner === deletedUserId) {
     await paisaAndroid.setNotificationOwnerUserId(null).catch(() => undefined);

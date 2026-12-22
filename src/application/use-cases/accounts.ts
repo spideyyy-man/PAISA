@@ -3,7 +3,7 @@ import { displayBalance, openingBalanceFromInput, portfolioTotals, type Account,
 import { toLocalDate, type LocalDate } from '../../domain/dates/localDate';
 import { invariant, notFound, type AppError } from '../../domain/errors';
 import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
-import { assertPaise, subtractPaise, type Paise } from '../../domain/money/paise';
+import { addPaise, assertPaise, subtractPaise, type Paise } from '../../domain/money/paise';
 import type { Transaction } from '../../domain/transactions/transaction';
 import { err, ok, type Result } from '../../shared/result';
 import type { ReconciliationSummary } from '../ports/repositories';
@@ -116,6 +116,7 @@ export function accountUseCases(ctx: VaultContext) {
   async function setArchived(accountId: string, archived: boolean): Promise<Result<void, AppError>> {
     const before = await repos.accounts.findById(accountId);
     if (!before) return err(notFound('account'));
+    if (!archived && (await repos.accounts.nameTaken(before.name, accountId))) return err({ code: 'conflict', kind: 'duplicate_name', message: 'You already have an account with this name.' });
     const now = clock.now();
     await uow.run(async (r) => {
       await r.accounts.setArchived(accountId, archived ? now : null, now);
@@ -139,7 +140,9 @@ export function accountUseCases(ctx: VaultContext) {
     const account = await repos.accounts.findById(parsed.value.accountId);
     if (!account) return err(notFound('account'));
     const target = openingBalanceFromInput(account.kind, assertPaise(parsed.value.correctedOpeningBalance));
-    const delta = subtractPaise(target, account.openingBalance);
+    // Earlier corrections already moved the balance, so diff against what the opening balance effectively is now.
+    const effective = addPaise(account.openingBalance, await repos.accounts.openingCorrections(account.id));
+    const delta = subtractPaise(target, effective);
     if (delta === 0) return err(invariant('adjustment.none', 'That is already the opening balance. Nothing to correct.'));
     const built = buildLedgerEntries({ type: 'adjustment', signedAmount: delta, account });
     if (!built.ok) return built;
@@ -154,7 +157,7 @@ export function accountUseCases(ctx: VaultContext) {
     };
     await uow.run(async (r) => {
       await r.transactions.insert(tx, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: tx.id })));
-      await r.audit.record({ id: ids.uuid(), entityType: 'account', entityId: account.id, action: 'update', reason: 'opening_balance_correction', before: { openingBalance: account.openingBalance }, after: { effectiveOpening: target }, at: now });
+      await r.audit.record({ id: ids.uuid(), entityType: 'account', entityId: account.id, action: 'update', reason: 'opening_balance_correction', before: { openingBalance: account.openingBalance, effectiveOpening: effective }, after: { effectiveOpening: target }, at: now });
     });
     events.emit('accounts', 'transactions');
     return ok(tx);

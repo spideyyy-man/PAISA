@@ -3,9 +3,9 @@ import { StyleSheet, Text, View } from 'react-native';
 import { ACCOUNT_KIND_LABEL, CONNECTION_STATE_LABEL } from '../../domain/accounts/account';
 import { formatLocalDate } from '../../domain/dates/localDate';
 import type { AppError } from '../../domain/errors';
-import { formatPaise, parsePaise } from '../../domain/money/paise';
+import { parsePaise } from '../../domain/money/paise';
 import { err, type Result } from '../../shared/result';
-import { Banner, BottomSheet, Button, Card, colors, Dialog, EmptyState, ErrorState, ListRow, MoneyText, Screen, ScreenHeader, SectionHeader, SkeletonRows, space, TextField, TransactionRow, type } from '../../design-system';
+import { Banner, BottomSheet, Button, Card, colors, Dialog, EmptyState, ErrorState, ListRow, MoneyText, Screen, ScreenHeader, SectionHeader, SkeletonRows, space, TextField, TransactionRow, type, useMoney } from '../../design-system';
 import { nextNonce, type AppScreen } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
@@ -16,6 +16,7 @@ import { reconciliationLabel } from './reconciliationLabel';
 /** S42 + S44 / P-12. */
 export function AccountDetailsScreen({ navigation, route }: AppScreen<'AccountDetails'>) {
   const services = useServices();
+  const money = useMoney();
   const id = route.params.id;
   const { state, refetch } = useQuery(
     async () => ({ account: await unwrap(services.accounts.get(id)), recent: await services.transactions.search({}, null, 20, id) }),
@@ -39,7 +40,7 @@ export function AccountDetailsScreen({ navigation, route }: AppScreen<'AccountDe
   if (state.status === 'error') return <Screen><ScreenHeader title="Account" onBack={navigation.goBack} /><ErrorState message={state.message} onRetry={refetch} /></Screen>;
   const { account: a, recent } = state.data;
   const isCard = a.kind === 'credit_card';
-  const recon = reconciliationLabel(a.reconciliation);
+  const recon = reconciliationLabel(a.reconciliation, money.format);
 
   const setArchived = async (archived: boolean) => {
     setBusy(true);
@@ -64,16 +65,16 @@ export function AccountDetailsScreen({ navigation, route }: AppScreen<'AccountDe
         {a.pending !== 0 ? <MoneyText value={a.pending} prefix="Pending, not included: " style={type.caption} tone="transfer" /> : null}
         {a.bankBalance !== null ? (
           <Text style={type.caption}>
-            Bank-reported ({a.bankBalanceType ?? 'available'}): {formatPaise(isCard ? (-a.bankBalance as never) : a.bankBalance)}
+            Bank-reported ({a.bankBalanceType ?? 'available'}): {money.format(isCard ? (-a.bankBalance as never) : a.bankBalance)}
             {a.bankBalanceAt ? ` · ${formatLocalDate(new Date(a.bankBalanceAt).toISOString().slice(0, 10) as never)}` : ''}
           </Text>
         ) : null}
         {isCard && a.availableCredit !== null ? (
-          <Text style={type.caption}>Available credit (separate from assets): {formatPaise(a.availableCredit)}</Text>
+          <Text style={type.caption}>Available credit (separate from assets): {money.format(a.availableCredit)}</Text>
         ) : null}
         <Text style={[type.caption, { color: recon.tone === 'warning' ? colors.warning : colors.grey }]}>{recon.label}</Text>
         <Text style={type.caption}>
-          Opening {isCard ? 'outstanding' : 'balance'} {formatPaise(isCard ? (-a.openingBalance as never) : a.openingBalance)} on {formatLocalDate(a.openingBalanceDate)}.
+          Opening {isCard ? 'outstanding' : 'balance'} {money.format(isCard ? (-a.openingBalance as never) : a.openingBalance)} on {formatLocalDate(a.openingBalanceDate)}.
           {a.connectionState === 'connected' ? ' Synced via authorized connection.' : ' Calculated from your records, not read live from the bank.'}
         </Text>
         {a.connectionError ? <Banner tone="warning" text={a.connectionError} /> : null}
@@ -107,7 +108,7 @@ export function AccountDetailsScreen({ navigation, route }: AppScreen<'AccountDe
       <Dialog
         visible={archiveOpen}
         title="Archive this account?"
-        body={a.calculated !== 0 ? `It still has a calculated ${isCard ? 'outstanding' : 'balance'} of ${formatPaise(a.displayBalance)}, which keeps counting in your totals. You can unarchive it later.` : 'History is kept. You can unarchive it later.'}
+        body={a.calculated !== 0 ? `It still has a calculated ${isCard ? 'outstanding' : 'balance'} of ${money.format(a.displayBalance)}, which keeps counting in your totals. You can unarchive it later.` : 'History is kept. You can unarchive it later.'}
         confirmLabel="Archive"
         loading={busy}
         onCancel={() => setArchiveOpen(false)}

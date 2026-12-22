@@ -5,13 +5,14 @@ import { ACCOUNT_KIND_LABEL, ACCOUNT_KINDS, displayBalance, type Account, type A
 import { INDIAN_BANKS } from '../../domain/connectivity/bankRegistry';
 import { formatLocalDate, type LocalDate } from '../../domain/dates/localDate';
 import type { AppError } from '../../domain/errors';
-import { formatPaise, paiseToInput, parsePaise } from '../../domain/money/paise';
+import { paiseToInput, parsePaise } from '../../domain/money/paise';
 import { err, type Result } from '../../shared/result';
-import { Banner, Button, Card, colors, DateField, Screen, ScreenHeader, SelectField, SkeletonRows, TextField, type } from '../../design-system';
+import { Banner, Button, Card, colors, DateField, Screen, ScreenHeader, SelectField, SkeletonRows, TextField, type, useMoney } from '../../design-system';
 import type { AppStackParams } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { useSubmit } from '../../app/useSubmit';
 import { moneyError } from '../shared/moneyError';
+import { useDiscardGuard } from '../shared/useDiscardGuard';
 
 const KIND_ICON: Record<AccountKind, string> = { savings: 'landmark', current: 'building-2', wallet: 'wallet', cash: 'banknote', credit_card: 'credit-card' };
 
@@ -20,6 +21,7 @@ export function AccountFormScreen() {
   const navigation = useNavigation();
   const { params } = useRoute<RouteProp<AppStackParams, 'AccountForm'>>();
   const services = useServices();
+  const money = useMoney();
   const editId = params?.id;
   const [existing, setExisting] = useState<Account | null>(null);
   const [loading, setLoading] = useState(!!editId);
@@ -71,6 +73,11 @@ export function AccountFormScreen() {
 
   const { submit, busy, success, fieldErrors, formError } = useSubmit(action, () => navigation.goBack());
 
+  const dirty = existing
+    ? name !== existing.name || institution !== (existing.institution ?? '') || last4 !== (existing.last4 ?? '')
+    : !!(name || institution || last4 || opening);
+  const discardDialog = useDiscardGuard(dirty && !success);
+
   if (loading) return <Screen><SkeletonRows count={4} /></Screen>;
   const isCard = kind === 'credit_card';
 
@@ -82,7 +89,7 @@ export function AccountFormScreen() {
           <Text style={type.caption}>Type</Text>
           <Text style={type.bodyMedium}>{ACCOUNT_KIND_LABEL[existing.kind]}</Text>
           <Text style={[type.caption, { marginTop: 8 }]}>{isCard ? 'Opening outstanding' : 'Opening balance'} on {formatLocalDate(existing.openingBalanceDate)}</Text>
-          <Text style={type.bodyMoney}>{formatPaise(displayBalance(existing.kind, existing.openingBalance))}</Text>
+          <Text style={type.bodyMoney}>{money.format(displayBalance(existing.kind, existing.openingBalance))}</Text>
           <Text style={[type.caption, { marginTop: 8 }]}>These are fixed so your history stays consistent. To fix a wrong opening balance, use “Correct opening balance” on the account page; it records an auditable adjustment.</Text>
         </Card>
       ) : (
@@ -154,6 +161,7 @@ export function AccountFormScreen() {
         </>
       ) : null}
       {formError ? <Banner tone="danger" text={formError} /> : null}
+      {discardDialog}
     </Screen>
   );
 }

@@ -82,8 +82,12 @@ export function pdfTextToStatementTable(text: string): PdfStatementTable | null 
   const df = pickDateFormat(raws.map((r) => r.date));
   if (!df) return null;
 
+  // The running balance only explains a row when read oldest first; some banks print newest first.
+  // shortcut: a statement whose rows all share one date is read as oldest first.
+  const newestFirst = parseStatementDate(raws[0]!.date, df.format)! > parseStatementDate(raws.at(-1)!.date, df.format)!;
+
   let unresolved = 0;
-  const rows = raws.map((r) => {
+  const rows = (newestFirst ? [...raws].reverse() : raws).map((r) => {
     const balance = r.nums.length >= 2 ? r.nums[r.nums.length - 1]! : null;
     const amounts = balance ? r.nums.slice(0, -1) : r.nums;
     // Withdrawal and deposit columns side by side: one is usually 0.00.
@@ -106,6 +110,8 @@ export function pdfTextToStatementTable(text: string): PdfStatementTable | null 
     if (balance) prevBalance = signed(balance);
     return [r.date, r.desc.slice(0, 120), debit, credit, balance ? fmt(signed(balance)) : ''];
   });
+
+  if (newestFirst) rows.reverse();
 
   return { header: ['Date', 'Description', 'Withdrawal', 'Deposit', 'Balance'], rows, dateFormat: df.format, dateFormatAmbiguous: df.ambiguous, unresolved };
 }

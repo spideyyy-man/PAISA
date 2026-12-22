@@ -5,8 +5,7 @@ import { useSession } from '../../app/state/session';
 
 const STEPS: [IconName, string, string][] = [
   ['wallet', 'Add your accounts', 'Bank accounts, wallets, cash and credit cards, each with its opening balance.'],
-  ['smartphone', 'Map payment apps', 'Tell Paisa which account GPay, PhonePe or your card pays from.'],
-  ['layers', 'Choose how data comes in', 'Manual entry and bank statement import. Paisa never reads your SMS without a clear, lawful path.'],
+  ['layers', 'Review your setup', 'Optionally map payment apps to accounts and choose how data comes in. Automatic capture stays off unless you turn it on.'],
 ];
 
 /** S10 / P-06. */
@@ -15,7 +14,7 @@ export function IntroScreen({ navigation }: OnboardingScreen<'Intro'>) {
   return (
     <Screen background footer={<Button label="Let's set up" arrow="forward" onPress={() => navigation.navigate('Accounts')} />}>
       <Text style={[type.page, { marginTop: space.x4 }]}>Welcome, {name}</Text>
-      <Text style={[type.body, { color: colors.grey }]}>Three short steps. You can change any of this later in Settings.</Text>
+      <Text style={[type.body, { color: colors.grey }]}>Two short steps. You can change any of this later in Settings.</Text>
       {STEPS.map(([icon, title, body], i) => (
         <View key={title} style={styles.step}>
           <View style={styles.num}>

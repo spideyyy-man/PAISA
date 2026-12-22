@@ -8,7 +8,7 @@ import { formatMonth } from '../../domain/dates/localDate';
 import { formatPaise, type Paise } from '../../domain/money/paise';
 import {
   AccountCard, Banner, Button, Card, colors, DonutChart, EmptyState, ErrorState, Icon, IconButton, MetricCard, MoneyText, Screen,
-  SectionHeader, space, TransactionRow, type,
+  SectionHeader, space, TransactionRow, type, useMoney,
 } from '../../design-system';
 import { nextNonce, type AppStackParams, type TabParams } from '../../app/navigation/routes';
 import { usePreferences } from '../../app/state/preferences';
@@ -26,12 +26,14 @@ export function HomeScreen({ navigation }: Props) {
   const userId = useSession((s) => s.vault?.userId ?? '');
   const auth = useSession((s) => s.auth);
   const privacy = usePreferences((s) => s.privacyMode);
+  const money = useMoney();
   const setPrefs = usePreferences((s) => s.set);
   const { state, refetch, refreshing } = useQuery(
     async () => ({
       d: await unwrap(services.summaries.dashboard()),
       n: await services.notifications.list(),
       rem: await services.reminders.inAppReminder(),
+      budgets: await services.budgets.currentMonth(),
     }),
     ['transactions', 'accounts', 'categories', 'collection', 'settings'],
   );
@@ -172,6 +174,39 @@ export function HomeScreen({ navigation }: Props) {
             )}
           </Card>
 
+          {state.data.budgets.length ? (
+            <>
+              <SectionHeader title="Monthly budgets" action="Edit" onAction={() => navigation.navigate('Categories')} />
+              <Card style={styles.budgets}>
+                {state.data.budgets.map((b) => {
+                  const over = b.spent > b.limit;
+                  const used = privacy ? 0 : Math.min(1, Math.max(0, b.spent / b.limit));
+                  return (
+                    <View
+                      key={b.categoryId}
+                      accessible
+                      accessibilityLabel={`${b.name} budget: spent ${money.speak(b.spent)} of ${money.speak(b.limit)}${over ? ', over budget' : ''}`}
+                      style={{ gap: space.xs }}
+                    >
+                      <View style={styles.budgetRow}>
+                        <Text style={[type.bodyMedium, { flex: 1 }]} numberOfLines={1}>
+                          {b.name}
+                        </Text>
+                        <Text style={[type.caption, over && { color: colors.danger }]}>
+                          {money.format(b.spent, { compactZeroPaise: true })} of {money.format(b.limit, { compactZeroPaise: true })}
+                          {over ? ' · over budget' : ''}
+                        </Text>
+                      </View>
+                      <View style={styles.track}>
+                        <View style={[styles.fill, { width: `${used * 100}%` }, over && { backgroundColor: colors.danger }]} />
+                      </View>
+                    </View>
+                  );
+                })}
+              </Card>
+            </>
+          ) : null}
+
           <SectionHeader title={formatMonth(d.month.start)} action="Analytics" onAction={() => navigation.navigate('MainTabs', { screen: 'Analytics' })} />
           <View style={styles.grid}>
             <MetricCard label="Income" value={m.income} tone="income" onPress={() => toTransactions({ filters: { range: d.month, types: ['income'], label: 'Income this month' } })} />
@@ -224,7 +259,7 @@ export function HomeScreen({ navigation }: Props) {
 
           <SectionHeader title="Accounts" action="See all" onAction={() => navigation.navigate('MainTabs', { screen: 'Accounts' })} />
           {d.accounts.slice(0, 4).map((a) => (
-            <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation)} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
+            <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation, money.format)} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
           ))}
 
           <SectionHeader title="Recent" action="See all" onAction={() => toTransactions()} />
@@ -277,6 +312,10 @@ const styles = StyleSheet.create({
   heroTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginVertical: -space.sm },
   heroRow: { flexDirection: 'row', gap: space.lg, marginTop: space.sm },
   grid: { flexDirection: 'row', gap: space.md },
+  budgets: { gap: space.md },
+  budgetRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  track: { height: 6, borderRadius: 3, backgroundColor: colors.divider, overflow: 'hidden' },
+  fill: { height: 6, backgroundColor: colors.lime },
   quick: { flexDirection: 'row', gap: space.sm },
   health: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 32 },
 });

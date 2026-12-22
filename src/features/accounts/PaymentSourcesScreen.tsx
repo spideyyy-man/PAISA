@@ -39,11 +39,11 @@ export function PaymentSourcesScreen() {
       footer={
         <>
           <Button label="Add payment source" variant="secondary" icon="plus" onPress={() => setEditing({ name: '', kind: 'upi_app', accountIds: accounts[0] ? [accounts[0].id] : [], defaultId: null })} />
-          {onboarding ? <Button label="Continue" arrow="forward" onPress={() => navigation.navigate('Collection')} /> : null}
+          {onboarding ? <Button label="Done" onPress={() => navigation.goBack()} /> : null}
         </>
       }
     >
-      <ScreenHeader title="Payment sources" onBack={navigation.goBack} subtitle={onboarding ? 'Step 2 of 3 · optional' : undefined} />
+      <ScreenHeader title="Payment sources" onBack={navigation.goBack} subtitle={onboarding ? 'Optional' : undefined} />
       <Text style={[type.body, { color: colors.grey }]}>
         GPay, PhonePe or a debit card are ways to pay, not accounts. Map each one to the bank account it takes money from; Paisa pre-selects that account when you add an expense.
       </Text>

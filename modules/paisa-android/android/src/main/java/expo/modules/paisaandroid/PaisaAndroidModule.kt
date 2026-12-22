@@ -102,6 +102,11 @@ class PaisaAndroidModule : Module() {
       ReconcileReminderWorker.cancel(ctx)
     }
 
+    AsyncFunction("cancelAllNotifications") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      NotificationManagerCompat.from(ctx).cancelAll()
+    }
+
     AsyncFunction("areNotificationsEnabled") {
       val ctx = appContext.reactContext ?: return@AsyncFunction false
       NotificationManagerCompat.from(ctx).areNotificationsEnabled()

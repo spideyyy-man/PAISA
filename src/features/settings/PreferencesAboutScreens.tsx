@@ -97,7 +97,7 @@ export function AboutScreen({ navigation }: AppScreen<'About'>) {
         Paisa is local-first. It has no server, no cloud sync and no analytics. Sign-in, balances and reports are calculated on this phone from what you record. Balances are calculated from your records; they are not read from your bank and can differ from it until you reconcile.
       </Text>
       <Text style={[type.body, { color: colors.grey }]}>
-        Each person who uses this phone has a separate encrypted database. Paisa never reads SMS, and optional payment notification capture is encrypted on-device and isolated to a single profile.
+        Each person who uses this phone has a separate encrypted database. Bank SMS and payment notification capture are optional, off until you turn them on, and offered only by builds that include them. What they capture is encrypted on-device and isolated to a single profile.
       </Text>
       <SectionHeader title="Open-source software" />
       <Text style={[type.caption, { color: colors.grey }]}>

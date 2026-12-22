@@ -74,10 +74,8 @@ export function TransactionsScreen({ navigation, route }: Props) {
       setChip('all');
       setText('');
       setDebounced('');
-      if (f.range) {
-        setPeriod('custom');
-        setCustom(f.range);
-      }
+      setPeriod(f.range ? 'custom' : 'all');
+      if (f.range) setCustom(f.range);
       setAdvanced({ accountIds: f.accountIds, categoryIds: f.categoryIds, statuses: f.statuses });
       setDeepTypes(f.types ?? null);
       setDeepLabel(f.label ?? 'Filtered');
@@ -151,7 +149,8 @@ export function TransactionsScreen({ navigation, route }: Props) {
     setLoadingMore(true);
     try {
       const page = await services.transactions.search(query, cursor, 50);
-      setResult({ ...result, items: [...result.items, ...page.items], cursor: page.nextCursor });
+      // Drop the page if the filters changed or the list reloaded while it was loading.
+      setResult((cur) => (cur === result ? { ...result, items: [...result.items, ...page.items], cursor: page.nextCursor } : cur));
     } finally {
       setLoadingMore(false);
     }

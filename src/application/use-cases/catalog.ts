@@ -137,6 +137,7 @@ export function catalogUseCases(ctx: VaultContext) {
     const c = await repos.categories.findById(categoryId);
     if (!c) return err(notFound('category'));
     if (c.isSystem && archived) return err({ code: 'invariant', rule: 'category.system', message: 'This built-in category cannot be archived.' });
+    if (!archived && (await repos.categories.nameTaken(c.kind, c.name, c.id))) return err({ code: 'conflict', kind: 'duplicate_name', message: 'A category with this name already exists.' });
     const now = clock.now();
     await uow.run(async (r) => {
       await r.categories.setArchived(categoryId, archived ? now : null, now);
@@ -163,8 +164,11 @@ export function catalogUseCases(ctx: VaultContext) {
     const sourceId = v.id ?? ids.uuid();
     const accounts = new Set((await repos.accounts.list()).map((a) => a.id));
     if (mappings.some((m) => !accounts.has(m.accountId))) return err(notFound('account'));
+    if ((await repos.paymentSources.list()).some((s) => s.id !== sourceId && s.name.toLowerCase() === v.name.toLowerCase()))
+      return err({ code: 'conflict', kind: 'duplicate_name', message: 'A payment source with this name already exists.' });
     await uow.run(async (r) => {
-      if (!v.id) await r.paymentSources.insert({ id: sourceId, name: v.name, kind: v.kind, archivedAt: null }, now);
+      if (v.id) await r.paymentSources.update(sourceId, { name: v.name, kind: v.kind }, now);
+      else await r.paymentSources.insert({ id: sourceId, name: v.name, kind: v.kind, archivedAt: null }, now);
       await r.paymentSources.setMappings(sourceId, mappings, ids.uuid, now);
       await r.audit.record({ id: ids.uuid(), entityType: 'payment_source', entityId: sourceId, action: v.id ? 'update' : 'create', after: { ...v, mappings }, at: now });
     });

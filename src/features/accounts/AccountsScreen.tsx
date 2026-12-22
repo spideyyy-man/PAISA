@@ -4,7 +4,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { AccountKind } from '../../domain/accounts/account';
-import { AccountCard, Button, Card, colors, EmptyState, ErrorState, FilterChip, IconButton, MoneyText, Screen, SectionHeader, SkeletonRows, space, type } from '../../design-system';
+import { AccountCard, Button, Card, colors, EmptyState, ErrorState, FilterChip, IconButton, MoneyText, Screen, SectionHeader, SkeletonRows, space, type, useMoney } from '../../design-system';
 import type { AppStackParams, TabParams } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
@@ -17,6 +17,7 @@ const MATCH: Record<Filter, AccountKind[] | null> = { all: null, bank: ['savings
 /** S40 / P-11. Liabilities never mix with assets (FINANCIAL_RULES §2.3). */
 export function AccountsScreen({ navigation }: Props) {
   const services = useServices();
+  const money = useMoney();
   const [filter, setFilter] = useState<Filter>('all');
   const [showArchived, setShowArchived] = useState(false);
   const { state, refetch, refreshing } = useQuery(() => unwrap(services.accounts.listWithBalances()), ['accounts', 'transactions']);
@@ -37,7 +38,7 @@ export function AccountsScreen({ navigation }: Props) {
   const assets = visible.filter((a) => a.kind !== 'credit_card');
   const cards = visible.filter((a) => a.kind === 'credit_card');
   const card = (a: (typeof accounts)[number], dim?: boolean) => (
-    <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation)} archived={dim} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
+    <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation, money.format)} archived={dim} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
   );
 
   return (

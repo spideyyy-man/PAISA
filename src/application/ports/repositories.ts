@@ -109,6 +109,8 @@ export interface AccountRepository {
   updateBankBalance(id: string, patch: AccountBankBalancePatch, now: EpochMs): Promise<void>;
   setArchived(id: string, archivedAt: EpochMs | null, now: EpochMs): Promise<void>;
   nameTaken(name: string, exceptId?: string): Promise<boolean>;
+  /** Signed sum of completed, non-deleted opening-balance corrections. */
+  openingCorrections(accountId: string): Promise<Paise>;
   balances(asOf?: LocalDate): Promise<AccountBalance[]>;
 }
 
@@ -126,6 +128,7 @@ export interface PaymentSourceRepository {
   list(): Promise<PaymentSource[]>;
   findByNameOrPackage(name: string, packageName?: string | null): Promise<PaymentSource | null>;
   insert(s: Omit<PaymentSource, 'mappings'>, now: EpochMs): Promise<void>;
+  update(id: string, patch: Pick<PaymentSource, 'name' | 'kind'>, now: EpochMs): Promise<void>;
   setMappings(sourceId: string, mappings: PaymentSource['mappings'], ids: () => string, now: EpochMs): Promise<void>;
   upsertMapping(sourceId: string, mapping: PaymentSourceMapping, id: string, now: EpochMs): Promise<void>;
   setArchived(id: string, archivedAt: EpochMs | null, now: EpochMs): Promise<void>;

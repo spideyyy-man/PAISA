@@ -1,5 +1,5 @@
 import { PermissionsAndroid, Platform } from 'react-native';
-import { requireOptionalNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule } from 'expo';
 
 export type NativeNotificationEvent = {
   eventId: string;
@@ -68,6 +68,7 @@ type NativeModuleShape = {
   recognizeTextFromImage(uri: string): Promise<string>;
   scheduleDailyReminder(hour: number, minute: number, enabled: boolean, title: string, body: string, skipDate: string | null): Promise<boolean>;
   cancelDailyReminder(): Promise<void>;
+  cancelAllNotifications(): Promise<void>;
   areNotificationsEnabled(): Promise<boolean>;
   isNotificationCaptureAvailable(): Promise<boolean>;
   isSmsCaptureAvailable(): Promise<boolean>;
@@ -83,6 +84,14 @@ type NativeModuleShape = {
 };
 
 const native = Platform.OS === 'android' ? requireOptionalNativeModule<NativeModuleShape>('PaisaAndroid') : null;
+
+// Once per process: the dialog re-fires AppState 'active', which re-syncs reminders and would prompt again.
+let askedToNotify = false;
+async function requestNotificationPermission(): Promise<void> {
+  if (askedToNotify || Number(Platform.Version) < 33) return;
+  askedToNotify = true;
+  await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => undefined);
+}
 
 export const paisaAndroid = {
   isAvailable: () => native !== null,
@@ -110,10 +119,16 @@ export const paisaAndroid = {
   },
   recognizeTextFromImage: async (uri: string): Promise<string> => (native ? native.recognizeTextFromImage(uri) : ''),
   /** `skipDate` (YYYY-MM-DD) suppresses that one day; the daily schedule stays alive. */
-  scheduleDailyReminder: async (hour: number, minute: number, enabled: boolean, title: string, body: string, skipDate: string | null): Promise<boolean> =>
-    native ? native.scheduleDailyReminder(hour, minute, enabled, title, body, skipDate) : false,
+  scheduleDailyReminder: async (hour: number, minute: number, enabled: boolean, title: string, body: string, skipDate: string | null): Promise<boolean> => {
+    if (!native) return false;
+    if (enabled) await requestNotificationPermission();
+    return native.scheduleDailyReminder(hour, minute, enabled, title, body, skipDate);
+  },
   cancelDailyReminder: async (): Promise<void> => {
     if (native) await native.cancelDailyReminder();
+  },
+  cancelAllNotifications: async (): Promise<void> => {
+    if (native) await native.cancelAllNotifications();
   },
   areNotificationsEnabled: async (): Promise<boolean> => (native ? native.areNotificationsEnabled() : false),
   /** False in link builds (PAISA_CHANNEL=link), which leave the notification listener out. */

@@ -108,6 +108,9 @@ export function reconciliationUseCases(ctx: VaultContext) {
       const open = await openRecord(r, recordId);
       if (!open.ok) return open;
       const { rec, account } = open.value;
+      const current = (await r.accounts.balances(rec.statementDate)).find((b) => b.accountId === account.id)?.calculated ?? account.openingBalance;
+      if (subtractPaise(rec.statementBalance, current) !== rec.difference)
+        return err(invariant('reconciliation.stale', 'Your records changed since this check. Reconcile again before recording an adjustment.'));
       const built = buildLedgerEntries({ type: 'adjustment', signedAmount: rec.difference, account });
       if (!built.ok) return built;
       const now = clock.now();

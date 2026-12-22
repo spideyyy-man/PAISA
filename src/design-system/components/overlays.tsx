@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -49,6 +49,7 @@ export function BottomSheet({ visible, onClose, title, children, footer }: { vis
         <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdrop]}>
           <Pressable accessibilityRole="button" accessibilityLabel="Close" style={styles.flex} onPress={onClose} />
         </Animated.View>
+        <KeyboardAvoidingView behavior="padding" style={styles.avoider} pointerEvents="box-none">
         <Animated.View style={[styles.sheet, { maxHeight: height * 0.88, paddingBottom: insets.bottom + space.lg }, sheet]} accessibilityViewIsModal>
           <GestureDetector gesture={pan}>
             <View style={styles.grab}>
@@ -68,6 +69,7 @@ export function BottomSheet({ visible, onClose, title, children, footer }: { vis
           </ScrollView>
           {footer ? <View style={styles.sheetFooter}>{footer}</View> : null}
         </Animated.View>
+        </KeyboardAvoidingView>
       </GestureHandlerRootView>
     </Modal>
   );
@@ -159,7 +161,8 @@ export function SelectField<T extends string>({
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   backdrop: { backgroundColor: colors.backdrop },
-  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: colors.bg, borderTopLeftRadius: radius.card, borderTopRightRadius: radius.card, borderTopWidth: 1, borderColor: colors.divider },
+  avoider: { flex: 1, justifyContent: 'flex-end' },
+  sheet: { flexShrink: 1, backgroundColor: colors.bg, borderTopLeftRadius: radius.card, borderTopRightRadius: radius.card, borderTopWidth: 1, borderColor: colors.divider },
   grab: { paddingTop: space.sm, paddingHorizontal: space.xl },
   handle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: colors.divider, marginBottom: space.md },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingBottom: space.md },

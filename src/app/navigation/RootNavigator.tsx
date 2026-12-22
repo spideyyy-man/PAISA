@@ -43,7 +43,6 @@ import { NotificationsScreen } from '../../features/notifications/NotificationsS
 import { ImportHistoryScreen } from '../../features/review/ReviewScreens';
 import { UnmatchedReviewScreen } from '../../features/review/UnmatchedReviewScreen';
 import { DuplicateReviewScreen } from '../../features/review/DuplicateReviewScreen';
-import { DeferredScreen } from '../../features/review/DeferredScreen';
 
 const Root = createNativeStackNavigator();
 const Auth = createNativeStackNavigator<AuthStackParams>();
@@ -116,7 +115,7 @@ export function RootNavigator() {
         ) : (
           <Root.Screen name="AppFlow">
             {() => (
-              <App.Navigator screenOptions={stack}>
+              <App.Navigator screenOptions={stack} initialRouteName={pendingCode ? 'RecoveryCode' : 'MainTabs'}>
                 <App.Screen name="MainTabs" component={MainTabs} />
                 <App.Screen name="AddTransaction" component={AddTransactionScreen} options={{ presentation: 'modal', animation: off ? 'none' : 'slide_from_bottom' }} />
                 <App.Screen name="EditTransaction" component={AddTransactionScreen} />
@@ -145,7 +144,6 @@ export function RootNavigator() {
                 <App.Screen name="DeleteData" component={DeleteDataScreen} />
                 <App.Screen name="Preferences" component={PreferencesScreen} />
                 <App.Screen name="About" component={AboutScreen} />
-                <App.Screen name="Deferred" component={DeferredScreen} />
                 <App.Screen name="RecoveryCode" component={RecoveryCodeScreen} />
               </App.Navigator>
             )}

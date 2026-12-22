@@ -417,6 +417,15 @@ object NotificationSpool {
     RegexOption.IGNORE_CASE
   )
 
+  // Safety footer on genuine bank alerts ("Do not share OTP with anyone"); it must name a secret.
+  private val NEVER_SHARE_FOOTER_REGEX = Regex(
+    "\\b(never|do\\s*not|don'?t)\\s+share\\b[^.!\\n]*\\b(otp|pin|mpin|cvv|password)\\b[^.!\\n]*",
+    RegexOption.IGNORE_CASE
+  )
+  private val MONEY_MOVED_REGEX = Regex("\\b(debited|credited|withdrawn|spent|received|paid|sent)\\b", RegexOption.IGNORE_CASE)
+  private val CODE_REGEX = Regex("\\b\\d{4,8}\\b")
+  private val AMOUNT_REGEX = Regex("(₹|\\brs\\.?|\\binr)\\s*\\d", RegexOption.IGNORE_CASE)
+
   /** SMS share the spool as "sms:<sender>"; keep in step with SMS_SPOOL_PREFIX in index.ts. */
   const val SMS_PREFIX = "sms:"
 
@@ -440,7 +449,13 @@ object NotificationSpool {
     if (!allowed) return false
     val combined = "${title ?: ""} $body".trim()
     if (combined.isEmpty()) return false
-    if (OTP_OR_PRIVATE_REGEX.containsMatchIn(combined)) return false
+    // Drop the footer before the OTP test only when money moved; a footer carrying a code stays.
+    val screened =
+      if (!MONEY_MOVED_REGEX.containsMatchIn(combined)) combined
+      else NEVER_SHARE_FOOTER_REGEX.replace(combined) { if (CODE_REGEX.containsMatchIn(it.value)) it.value else " " }
+    if (OTP_OR_PRIVATE_REGEX.containsMatchIn(screened)) return false
+    // Chats mention "sent" or "paid" all the time; WhatsApp needs an actual amount.
+    if (packageName == "com.whatsapp" && !AMOUNT_REGEX.containsMatchIn(combined)) return false
     // Never capture private WhatsApp chats or generic bank promo notifications without financial signals
     if (!CURRENCY_OR_TX_REGEX.containsMatchIn(combined)) return false
     return true

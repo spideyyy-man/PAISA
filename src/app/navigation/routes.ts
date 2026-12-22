@@ -13,15 +13,12 @@ export type TransactionFilterParams = {
   label?: string;
 };
 
-export type DeferredFeature =
-  | 'import' | 'importMapping' | 'importPreview' | 'importReconcile' | 'reconcile' | 'unmatched' | 'duplicates' | 'backup' | 'restore' | 'deleteData';
-
 export type AuthStackParams = {
   Welcome: undefined;
   SignIn: { userId?: string } | undefined;
   SignUp: undefined;
   PasswordRecovery: undefined;
-  Restore: { feature?: DeferredFeature } | undefined;
+  Restore: undefined;
 };
 
 export type OnboardingParams = {
@@ -71,7 +68,6 @@ export type AppStackParams = {
   ShareReceipt: undefined;
   Preferences: undefined;
   About: undefined;
-  Deferred: { feature: DeferredFeature };
 };
 
 export type AppScreen<K extends keyof AppStackParams> = NativeStackScreenProps<AppStackParams, K>;

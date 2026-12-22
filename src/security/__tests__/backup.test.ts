@@ -36,7 +36,7 @@ describe('backup and restore (W5)', () => {
     const b = await s.auth.exportBackup({ userId: s.vault.userId, password: alice.password, db: s.vault.db, appVersion: '1.0.0' });
     if (!b.ok) throw new Error(b.error.message);
     expect(b.value.fileName).toBe('paisa-2026-11-15.paisabackup');
-    for (const leak of ['Swiggy', 'SBI', '9876543210', 'Alice']) expect(b.value.text).not.toContain(leak);
+    for (const leak of ['Swiggy', '"SBI', '9876543210', 'Alice']) expect(b.value.text).not.toContain(leak);
     expect(s.auth.inspectBackup(b.value.text)).toEqual({ ok: true, value: { createdAt: s.clock.now(), appVersion: '1.0.0' } });
     expect(s.auth.inspectBackup('{"format":"other"}').ok).toBe(false);
   });

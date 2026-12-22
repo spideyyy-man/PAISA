@@ -1,6 +1,7 @@
 import type { VaultContext } from '../application/use-cases/context';
 import { UnavailableBankConnectivityProvider, type BankConnectivityProvider } from '../application/ports/connectivity';
 import { accountUseCases } from '../application/use-cases/accounts';
+import { budgetUseCases } from '../application/use-cases/budgets';
 import { catalogUseCases } from '../application/use-cases/catalog';
 import { connectivityUseCases } from '../application/use-cases/connectivity';
 import { importUseCases } from '../application/use-cases/imports';
@@ -20,6 +21,7 @@ import { createEventBus } from '../shared/events';
 export function createVaultServices(ctx: VaultContext, connectivityProvider: BankConnectivityProvider = new UnavailableBankConnectivityProvider()) {
   return {
     accounts: accountUseCases(ctx),
+    budgets: budgetUseCases(ctx),
     transactions: transactionUseCases(ctx),
     summaries: summaryUseCases(ctx),
     catalog: catalogUseCases(ctx),

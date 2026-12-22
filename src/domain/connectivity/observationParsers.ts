@@ -102,8 +102,17 @@ function extractAmount(text: string): Paise | null {
   return candidates[0]?.paise ?? null;
 }
 
+/** "Rahul paid you ₹500" / "sent ₹500 to you": money coming in, despite the outgoing verb. */
+export const PAID_YOU_RE = /\b(?:paid|sent)(?=\s+(?:(?:₹|rs\.?|inr)\s*[\d,.]+\s+)?(?:to\s+)?you\b)/gi;
+/** Advance notice of a debit that has not happened yet. */
+const UPCOMING_DEBIT_RE = /\b(?:will|shall|would)\s+(?:be|get)\s+(?:auto[\s-]*)?(?:debited|charged|deducted)\b/gi;
+
 function extractDirection(text: string): 'debit' | 'credit' | null {
-  const cleaned = stripPromoClauses(text).toLowerCase();
+  let cleaned = stripPromoClauses(text).toLowerCase().replace(PAID_YOU_RE, 'received');
+  const rest = cleaned.replace(UPCOMING_DEBIT_RE, ' ');
+  // Only the notice, nothing that already happened: leave the direction open so it goes to review.
+  if (rest !== cleaned && !/\b(debited|credited|paid|spent|withdrawn|received)\b/.test(rest)) return null;
+  cleaned = rest;
   // The first verb wins: bank alerts read "Acct XX1 debited for Rs 99; MERCHANT credited".
   const credit = cleaned.search(/\b(reversed|reversal|refunded|refund|credited|received|deposited|cashback)\b/);
   const debit = cleaned.search(/\b(debited|paid|sent|spent|withdrawn|deducted|charged|purchase|transferred(?:\s+to)?)\b/);

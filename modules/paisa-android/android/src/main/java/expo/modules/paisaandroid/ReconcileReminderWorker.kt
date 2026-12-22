@@ -155,7 +155,7 @@ class ReconcileReminderWorker(
 
     fun cancel(context: Context) {
       val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      prefs.edit().putBoolean(KEY_ENABLED, false).apply()
+      prefs.edit().putBoolean(KEY_ENABLED, false).remove(KEY_BODY).apply()
       WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
     }
   }

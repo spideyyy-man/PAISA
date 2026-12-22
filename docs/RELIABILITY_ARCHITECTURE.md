@@ -21,7 +21,7 @@ flowchart TD
   A --> N["Stage 2: Versioned Normalization & Account Attribution"]
   N -->|Parse error or ambiguous account| R["Review Isolation (transaction_evidence: needs_review)"]
   N -->|Deterministic parse + account| M["Stage 3: Candidate Matching & Lifecycle Check"]
-  M -->|Ambiguous duplicate score >= 40| R
+  M -->|Ambiguous duplicate score >= 35| R
   M -->|Exact match / status update| L["Stage 4: Validated Transaction Lifecycle"]
   L --> P["Stage 5: Atomic Ledger Posting (BEGIN IMMEDIATE / SAVEPOINT)"]
 ```

@@ -167,11 +167,11 @@ export function ListRow({ icon, title, detail, onPress, right, tone }: { icon?: 
     </>
   );
   return onPress ? (
-    <Pressable accessibilityRole="button" accessibilityLabel={detail ? `${title}. ${detail}` : title} onPress={onPress} style={styles.listRow}>
+    <Pressable accessibilityRole="button" accessibilityLabel={right ? undefined : detail ? `${title}. ${detail}` : title} onPress={onPress} style={styles.listRow}>
       {body}
     </Pressable>
   ) : (
-    <View style={styles.listRow} accessible accessibilityLabel={detail ? `${title}. ${detail}` : title}>
+    <View style={styles.listRow} accessible accessibilityLabel={right ? undefined : detail ? `${title}. ${detail}` : title}>
       {body}
     </View>
   );
