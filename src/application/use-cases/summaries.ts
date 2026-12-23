@@ -1,6 +1,7 @@
 import { addDays, addMonths, daysBetween, monthRange, monthsBetween, startOfMonth, toLocalDate, type LocalDate, type LocalDateRange } from '../../domain/dates/localDate';
 import { categoryIncome, categorySpend, computePeriodMetrics, type PeriodMetrics } from '../../domain/metrics/periodMetrics';
 import type { Paise } from '../../domain/money/paise';
+import { merchantKeyOf } from '../../domain/transactions/merchantMemory';
 import { ok, type Result } from '../../shared/result';
 import type { AppError } from '../../domain/errors';
 import type { CollectionHealth, ReviewCounts } from '../ports/repositories';
@@ -37,6 +38,10 @@ export type AnalyticsResult = {
   /** The same number of days immediately before `range`, for "vs previous period". */
   previous: PeriodMetrics;
   accounts: { accountId: string; name: string; inflow: Paise; outflow: Paise; count: number }[];
+  /** Day by day, only for a range of a week or less. */
+  days: { date: LocalDate; income: Paise; expenses: Paise }[];
+  /** Who the most money went to, biggest first. */
+  payees: { name: string; amount: Paise; count: number }[];
 };
 
 export type ReportDay = { date: LocalDate; amount: Paise; records: TransactionListItem[] };
@@ -127,7 +132,22 @@ export function summaryUseCases(ctx: VaultContext) {
       repos.transactions.metricRows(previousRange(range)),
     ]);
     const name = new Map(accts.map((a) => [a.id, a.name]));
+    const length = daysBetween(range.start, range.end) + 1;
+    const days = (length <= 7 ? Array.from({ length }, (_, i) => addDays(range.start, i)) : []).map((date) => {
+      const met = computePeriodMetrics(rows.filter((r) => r.localDate === date));
+      return { date, income: met.income, expenses: met.expenses };
+    });
+    const paid = new Map<string, { name: string; amount: number; count: number }>();
+    for (const r of rows) {
+      if (r.type !== 'expense' || r.status !== 'completed') continue;
+      const key = merchantKeyOf(r.description);
+      if (!key || key === 'outgoing payment') continue;
+      const p = paid.get(key) ?? { name: r.description.trim(), amount: 0, count: 0 };
+      paid.set(key, { name: p.name, amount: p.amount + r.amount, count: p.count + 1 });
+    }
     return ok({
+      days,
+      payees: [...paid.values()].sort((a, b) => b.amount - a.amount).slice(0, 8) as AnalyticsResult['payees'],
       range,
       metrics: computePeriodMetrics(rows),
       previous: computePeriodMetrics(previous),
@@ -142,11 +162,11 @@ export function summaryUseCases(ctx: VaultContext) {
   }
 
   /** Day-by-day totals and records for all spending (`categoryId` null), or one expense or income category. */
-  async function categoryReport(range: LocalDateRange, categoryId: string | null): Promise<CategoryReport> {
+  async function categoryReport(range: LocalDateRange, categoryId: string | null, accountId: string | null = null): Promise<CategoryReport> {
     const income = categoryId ? (await repos.categories.findById(categoryId))?.kind === 'income' : false;
     const [rows, found] = await Promise.all([
-      repos.transactions.metricRows(range),
-      transactions.search({ range, types: income ? ['income'] : ['expense', 'refund'], categoryIds: categoryId ? [categoryId] : undefined }, null, REPORT_LIMIT),
+      repos.transactions.metricRows(range, accountId),
+      transactions.search({ range, types: income ? ['income'] : ['expense', 'refund'], categoryIds: categoryId ? [categoryId] : undefined, accountIds: accountId ? [accountId] : undefined }, null, REPORT_LIMIT),
     ]);
     // Amounts come from the metric rows, so they stay right even if the record list is cut off.
     const sum = (subset: typeof rows) => {

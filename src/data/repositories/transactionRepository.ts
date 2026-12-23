@@ -191,16 +191,16 @@ export class SqlTransactionRepository implements TransactionRepository {
     return rows.map(toTx);
   }
 
-  async metricRows(range: LocalDateRange) {
-    const rows = await this.db.all<{ type: Transaction['type']; status: TxStatus; amount_paise: number; category_id: string | null; orig_cat: string | null; occurred_local_date: string }>(
-      `SELECT t.type, t.status, t.amount_paise, t.category_id, o.category_id AS orig_cat, t.occurred_local_date
+  async metricRows(range: LocalDateRange, accountId?: string | null) {
+    const rows = await this.db.all<{ type: Transaction['type']; status: TxStatus; amount_paise: number; category_id: string | null; orig_cat: string | null; occurred_local_date: string; description: string }>(
+      `SELECT t.type, t.status, t.amount_paise, t.category_id, o.category_id AS orig_cat, t.occurred_local_date, t.description
          FROM transactions t LEFT JOIN transactions o ON o.id = t.refund_of_transaction_id
-        WHERE t.deleted_at IS NULL AND t.occurred_local_date BETWEEN ? AND ?`,
-      [range.start, range.end],
+        WHERE t.deleted_at IS NULL AND t.occurred_local_date BETWEEN ? AND ?${accountId ? ' AND EXISTS (SELECT 1 FROM ledger_entries le WHERE le.transaction_id = t.id AND le.account_id = ?)' : ''}`,
+      accountId ? [range.start, range.end, accountId] : [range.start, range.end],
     );
     return rows.map((r) => ({
       type: r.type, status: r.status, amount: r.amount_paise as Paise, deleted: false, categoryId: r.category_id,
-      refundOfCategoryId: r.orig_cat, localDate: r.occurred_local_date as LocalDate,
+      refundOfCategoryId: r.orig_cat, localDate: r.occurred_local_date as LocalDate, description: r.description,
     }));
   }
 

@@ -13,8 +13,10 @@ export function PreferencesScreen({ navigation }: AppScreen<'Preferences'>) {
   const auth = useSession((s) => s.auth);
   const { privacyMode, reduceMotion, set } = usePreferences();
   const [rem, setRem] = useState<ReminderSettings | null>(null);
+  const [autoFile, setAutoFile] = useState(true);
 
   useEffect(() => {
+    void services.catalog.getSetting<boolean>('auto_file_captured').then((v) => setAutoFile(v !== false));
     void services.reminders.getSettings().then(setRem);
   }, [services]);
 
@@ -36,6 +38,10 @@ export function PreferencesScreen({ navigation }: AppScreen<'Preferences'>) {
       <Card>
         <ListRow title="Hide amounts" detail="Shows ₹ •••• everywhere until you tap the eye on Home." right={<Toggle label="Hide amounts" value={privacyMode} onChange={(v) => { set({ privacyMode: v }); void services.catalog.setSetting('privacy_mode', v); }} />} />
         <ListRow title="Reduce motion" detail="Turns off animations in Paisa. Android's “Remove animations” setting is always respected." right={<Toggle label="Reduce motion" value={reduceMotion} onChange={(v) => { set({ reduceMotion: v }); void services.catalog.setSetting('reduce_motion', v); }} />} />
+      </Card>
+      <SectionHeader title="Captured payments" />
+      <Card>
+        <ListRow title="File automatically" detail="Payments captured from alerts count in your reports straight away. Unknown merchants go to Uncategorised. Turn off to sort each one yourself." right={<Toggle label="File automatically" value={autoFile} onChange={(v) => { setAutoFile(v); void services.catalog.setSetting('auto_file_captured', v); }} />} />
       </Card>
       <SectionHeader title="Daily reconciliation reminder" />
       <Card>

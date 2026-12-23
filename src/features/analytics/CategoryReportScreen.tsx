@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { addMonths, formatLocalDate, formatMonth, monthRange } from '../../domain/dates/localDate';
+import { addDays, addMonths, formatLocalDate, formatMonth, monthRange, weekRange } from '../../domain/dates/localDate';
 import {
-  Card, colors, EmptyState, ErrorState, IconButton, MoneyText, Screen, ScreenHeader, SelectField, SkeletonRows, space,
+  Card, colors, EmptyState, ErrorState, IconButton, MoneyText, Screen, ScreenHeader, Segmented, SelectField, SkeletonRows, space,
   TransactionRow, type,
 } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
@@ -15,23 +15,30 @@ const ALL = 'all';
 export function CategoryReportScreen({ navigation }: AppScreen<'CategoryReport'>) {
   const services = useServices();
   const [category, setCategory] = useState(ALL);
-  const [month, setMonth] = useState(() => monthRange(services.summaries.today()).start);
+  const [account, setAccount] = useState(ALL);
+  const [span, setSpan] = useState<'week' | 'month'>('month');
+  const [anchor, setAnchor] = useState(() => services.summaries.today());
+  const range = span === 'week' ? weekRange(anchor) : monthRange(anchor);
+  const period = span === 'week' ? `${formatLocalDate(range.start)} – ${formatLocalDate(range.end)}` : formatMonth(range.start);
+  const step = (by: 1 | -1) => setAnchor(span === 'week' ? addDays(anchor, 7 * by) : addMonths(anchor, by));
 
   const { state, refetch, refreshing } = useQuery(
     async () => ({
       categories: await services.catalog.listCategories(undefined, true),
-      report: await services.summaries.categoryReport(monthRange(month), category === ALL ? null : category),
+      accounts: await services.accounts.listWithBalances(),
+      report: await services.summaries.categoryReport(range, category === ALL ? null : category, account === ALL ? null : account),
     }),
-    ['transactions', 'categories'],
-    [month, category],
+    ['transactions', 'categories', 'accounts'],
+    [range.start, range.end, category, account],
   );
 
   const categories = state.data?.categories ?? [];
+  const accounts = state.data?.accounts.ok ? state.data.accounts.value.accounts : [];
   const income = categories.find((c) => c.id === category)?.kind === 'income';
 
   return (
     <Screen onRefresh={refetch} refreshing={refreshing}>
-      <ScreenHeader title="Category report" onBack={() => navigation.goBack()} />
+      <ScreenHeader title="History" onBack={() => navigation.goBack()} />
       <SelectField
         label="Category"
         value={category}
@@ -41,10 +48,17 @@ export function CategoryReportScreen({ navigation }: AppScreen<'CategoryReport'>
           ...categories.map((c) => ({ value: c.id, label: c.name, icon: c.icon as never, detail: c.kind === 'income' ? 'Income' : 'Expense' })),
         ]}
       />
+      <SelectField
+        label="Account"
+        value={account}
+        onChange={setAccount}
+        options={[{ value: ALL, label: 'All accounts' }, ...accounts.map((a) => ({ value: a.id, label: a.name }))]}
+      />
+      <Segmented<'week' | 'month'> label="Period" value={span} onChange={setSpan} options={[{ value: 'week', label: 'Week' }, { value: 'month', label: 'Month' }]} />
       <View style={styles.line}>
-        <IconButton icon="arrow-left" label="Previous month" onPress={() => setMonth(addMonths(month, -1))} />
-        <Text style={[type.cardTitle, styles.center]}>{formatMonth(month)}</Text>
-        <IconButton icon="arrow-right" label="Next month" onPress={() => setMonth(addMonths(month, 1))} />
+        <IconButton icon="arrow-left" label={`Previous ${span}`} onPress={() => step(-1)} />
+        <Text style={[type.cardTitle, styles.center]}>{period}</Text>
+        <IconButton icon="arrow-right" label={`Next ${span}`} onPress={() => step(1)} />
       </View>
 
       {state.status === 'loading' ? <SkeletonRows count={5} /> : null}
@@ -52,13 +66,13 @@ export function CategoryReportScreen({ navigation }: AppScreen<'CategoryReport'>
       {state.status === 'ready'
         ? (() => {
             const r = state.data.report;
-            if (!r.days.length) return <EmptyState icon="chart-pie" title="No records" body={`Nothing recorded here in ${formatMonth(month)}.`} />;
+            if (!r.days.length) return <EmptyState icon="chart-pie" title="No records" body={`Nothing recorded here in ${period}.`} />;
             const max = Math.max(1, ...r.days.map((d) => d.amount));
             const day = (date: string | null) => r.days.find((d) => d.date === date);
             return (
               <>
                 <Card style={styles.group}>
-                  <Text style={type.caption}>{income ? 'Received this month' : 'Spent this month'}</Text>
+                  <Text style={type.caption}>{`${income ? 'Received' : 'Spent'} in this ${span}`}</Text>
                   <MoneyText value={r.total} style={type.section} />
                   {([['Highest day', day(r.highest)], ['Lowest day', day(r.lowest)]] as const).map(([name, d]) =>
                     d ? (

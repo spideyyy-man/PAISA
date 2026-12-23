@@ -88,9 +88,10 @@ describe('Automatic capture per build (link vs Play)', () => {
     const drained = await services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item));
     expect(drained).toBe(1);
     expect(spool.items).toHaveLength(0);
-    const txs = await services.ingestion.listUnclassified();
+    // Signed-in vaults file captured payments automatically.
+    const txs = (await services.transactions.search({}, null, 10)).items;
     expect(txs).toHaveLength(1);
-    expect(txs[0]?.source).toBe('sms');
+    expect(txs[0]).toMatchObject({ type: 'expense' });
   });
 
   test('turning notifications off keeps the spool owner while SMS is still on', async () => {

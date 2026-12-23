@@ -3,7 +3,7 @@ import type { CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { addMonths, formatLocalDate, formatMonth, monthRange, type LocalDateRange } from '../../domain/dates/localDate';
+import { addDays, addMonths, formatLocalDate, daysBetween, formatMonth, monthRange, weekRange, type LocalDateRange } from '../../domain/dates/localDate';
 import { subtractPaise, type Paise } from '../../domain/money/paise';
 import {
   BarChart, BottomSheet, Button, Card, colors, DateField, DonutChart, EmptyState, ErrorState, IconButton, LineChart, ListRow, MetricCard,
@@ -14,7 +14,8 @@ import { useServices } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
 
 type Props = CompositeScreenProps<BottomTabScreenProps<TabParams, 'Analytics'>, NativeStackScreenProps<AppStackParams>>;
-type Span = 'month' | '3m' | '6m' | '12m' | 'custom';
+type Span = 'week' | 'month' | '3m' | '6m' | '12m' | 'custom';
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** S60–S65 / P-18, P-19. Charts use calculated data only; transfers never appear in income/expense. */
@@ -29,15 +30,18 @@ export function AnalyticsScreen({ navigation }: Props) {
   const range: LocalDateRange =
     span === 'custom'
       ? customRange
-      : span === 'month'
+      : span === 'week'
+        ? weekRange(anchor)
+        : span === 'month'
         ? monthRange(anchor)
         : services.summaries.presetRange(span, anchor);
 
   const { state, refetch, refreshing } = useQuery(() => unwrap(services.summaries.analytics(range)), ['transactions', 'categories', 'accounts'], [range.start, range.end]);
 
   const toTx = (filters: NonNullable<TabParams['Transactions']>['filters']) => navigation.navigate('MainTabs', { screen: 'Transactions', params: { filters, nonce: nextNonce() } });
+  const step = (by: 1 | -1) => setAnchor(span === 'week' ? addDays(anchor, 7 * by) : addMonths(anchor, span === 'month' ? by : by * Number(span.replace('m', ''))));
   const label =
-    span === 'custom'
+    span === 'custom' || span === 'week'
       ? `${formatLocalDate(range.start)} – ${formatLocalDate(range.end)}`
       : span === 'month'
         ? formatMonth(range.start)
@@ -52,13 +56,14 @@ export function AnalyticsScreen({ navigation }: Props) {
         <Button label={listMode ? 'View charts' : 'View as list'} variant="ghost" onPress={() => setListMode((v) => !v)} />
       </View>
 
-      <Button label="Category report by day" variant="secondary" icon="calendar" onPress={() => navigation.navigate('CategoryReport')} />
+      <Button label="History by category and account" variant="secondary" icon="calendar" onPress={() => navigation.navigate('CategoryReport')} />
 
       <Segmented<Span>
         label="Range"
         value={span}
         onChange={(s) => (s === 'custom' ? setCustomOpen(true) : setSpan(s))}
         options={[
+          { value: 'week', label: 'Week' },
           { value: 'month', label: 'Month' },
           { value: '3m', label: '3M' },
           { value: '6m', label: '6M' },
@@ -69,9 +74,9 @@ export function AnalyticsScreen({ navigation }: Props) {
 
       {span !== 'custom' ? (
         <View style={styles.nav}>
-          <IconButton icon="arrow-left" label="Previous period" onPress={() => setAnchor(addMonths(anchor, span === 'month' ? -1 : -Number(span.replace('m', ''))))} />
+          <IconButton icon="arrow-left" label="Previous period" onPress={() => step(-1)} />
           <Text style={[type.cardTitle, { flex: 1, textAlign: 'center' }]}>{label}</Text>
-          <IconButton icon="arrow-right" label="Next period" onPress={() => setAnchor(addMonths(anchor, span === 'month' ? 1 : Number(span.replace('m', ''))))} />
+          <IconButton icon="arrow-right" label="Next period" onPress={() => step(1)} />
         </View>
       ) : (
         <Button label={label} variant="secondary" icon="calendar" onPress={() => setCustomOpen(true)} />
@@ -103,7 +108,26 @@ export function AnalyticsScreen({ navigation }: Props) {
                   </View>
                 </Card>
 
-                {a.months.length > 1 ? (
+                {span === 'week' && !listMode ? (
+                  <>
+                    <SectionHeader title="Day by day" />
+                    <Card>
+                      <BarChart points={a.days.map((d) => ({ key: d.date, label: DAYS[daysBetween(range.start, d.date)]!, income: d.income, expenses: d.expenses }))} />
+                    </Card>
+                  </>
+                ) : null}
+                {span === 'week' && listMode ? (
+                  <>
+                    <SectionHeader title="Day by day" />
+                    <Card>
+                      {a.days.map((d) => (
+                        <ListRow key={d.date} title={formatLocalDate(d.date)} detail="Spent" right={<MoneyText value={d.expenses} />} />
+                      ))}
+                    </Card>
+                  </>
+                ) : null}
+
+                {span !== 'week' && a.months.length > 1 ? (
                   <>
                     {!listMode ? (
                       <>
@@ -169,6 +193,17 @@ export function AnalyticsScreen({ navigation }: Props) {
                     <Text style={[type.body, { color: colors.grey }]}>No spending in this period.</Text>
                   )}
                 </Card>
+
+                {a.payees.length ? (
+                  <>
+                    <SectionHeader title="Top payees" />
+                    <Card>
+                      {a.payees.map((p) => (
+                        <ListRow key={p.name} title={p.name} detail={`${p.count} payment${p.count === 1 ? '' : 's'}`} right={<MoneyText value={p.amount} />} />
+                      ))}
+                    </Card>
+                  </>
+                ) : null}
 
                 <SectionHeader title="Income sources" />
                 <Card>

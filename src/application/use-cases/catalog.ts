@@ -270,4 +270,4 @@ export function catalogUseCases(ctx: VaultContext) {
   };
 }
 
-export type AppSettingKey = 'privacy_mode' | 'default_account_id' | 'onboarding_completed_at' | 'reduce_motion' | 'auto_lock_minutes' | 'week_start' | 'block_screenshots' | 'merchant_memory';
+export type AppSettingKey = 'privacy_mode' | 'default_account_id' | 'onboarding_completed_at' | 'reduce_motion' | 'auto_lock_minutes' | 'week_start' | 'block_screenshots' | 'merchant_memory' | 'auto_file_captured';

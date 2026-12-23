@@ -57,6 +57,12 @@ export function monthRange(date: LocalDate): LocalDateRange {
   return { start: startOfMonth(date), end: endOfMonth(date) };
 }
 
+/** Monday to Sunday. */
+export function weekRange(date: LocalDate): LocalDateRange {
+  const start = addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
+  return { start, end: addDays(start, 6) };
+}
+
 /** Months from `start` month to `end` month inclusive, as first-of-month dates. */
 export function monthsBetween(range: LocalDateRange): LocalDate[] {
   const out: LocalDate[] = [];

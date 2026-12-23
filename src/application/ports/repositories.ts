@@ -146,7 +146,7 @@ export interface TransactionRepository {
   refundedTotal(originalId: string, excludeRefundId?: string): Promise<Paise>;
   refundsOf(originalId: string): Promise<Transaction[]>;
   children(parentId: string): Promise<Transaction[]>;
-  metricRows(range: LocalDateRange): Promise<(MetricRow & { localDate: LocalDate })[]>;
+  metricRows(range: LocalDateRange, accountId?: string | null): Promise<(MetricRow & { localDate: LocalDate; description: string })[]>;
   findDuplicates(p: DuplicateProbe): Promise<Transaction[]>;
   /** Completed money in/out per account in one aggregate query (analytics on 10k+ rows). */
   accountFlows(range: LocalDateRange): Promise<AccountFlow[]>;

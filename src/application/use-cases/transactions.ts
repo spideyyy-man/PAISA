@@ -5,6 +5,8 @@ import { invariant, notFound, type AppError } from '../../domain/errors';
 import { buildLedgerEntries, type LedgerInput } from '../../domain/ledger/buildLedger';
 import { subtractPaise, type Paise } from '../../domain/money/paise';
 import { canTransition, normalizeReference, type Transaction, type TxType } from '../../domain/transactions/transaction';
+import { isUnattendedSource } from '../../domain/transactions/autoFile';
+import { makeMerchantMemory } from './catalog';
 import { err, ok, type Result } from '../../shared/result';
 import type { Category, TransactionQuery, TransactionWithEntries, TxCursor, VaultRepositories } from '../ports/repositories';
 import { amountPaise, description, id, notes, optionalId, reference, txStatus, when } from '../schemas';
@@ -236,7 +238,8 @@ export function transactionUseCases(ctx: VaultContext) {
     const parsed = parseInput(updateInput, input);
     if (!parsed.ok) return parsed;
     const v = parsed.value;
-    return uow.run(async (r) => {
+    let relearn: Transaction | null = null;
+    const res = await uow.run(async (r) => {
       const before = await r.transactions.findById(v.id);
       if (!before || before.deletedAt) return err(notFound('transaction'));
       if (before.type === 'adjustment') return err(invariant('adjustment.locked', 'Adjustments cannot be edited. Record a new adjustment instead.'));
@@ -293,6 +296,11 @@ export function transactionUseCases(ctx: VaultContext) {
         ...beforeTx, amount: v.amount as Paise, description: v.description || before.description, categoryId, reference: normalizeReference(v.reference),
         notes: v.notes, occurredAt: v.occurredAt, tzOffsetMin: v.tzOffsetMin, localDate: toLocalDate(v.occurredAt, v.tzOffsetMin), updatedAt: clock.now(),
       };
+      // Correcting an auto-filed category settles it, and teaches the next payment from this merchant.
+      if (isUnattendedSource(before.source) && categoryId !== before.categoryId && (after.type === 'expense' || after.type === 'income')) {
+        after.needsReview = false;
+        relearn = { ...after, description: before.description };
+      }
       await r.transactions.replace(after, attach(after, built.value));
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: after.id, action: 'update', before, after, at: after.updatedAt });
       // A transfer's fee is paid by its source account on the same day, so it follows the transfer.
@@ -309,6 +317,15 @@ export function transactionUseCases(ctx: VaultContext) {
       }
       return ok(after);
     }).then(emitted);
+    const learned = relearn as Transaction | null;
+    if (res.ok && learned) {
+      await makeMerchantMemory(ctx.repos, clock).recordMerchantMemory(learned.description, {
+        targetType: learned.type as 'expense' | 'income',
+        categoryId: learned.categoryId,
+        counterpartyAccountId: null,
+      });
+    }
+    return res;
   }
 
   async function changeStatus(input: unknown): Promise<Result<void, AppError>> {

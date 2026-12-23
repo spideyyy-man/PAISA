@@ -102,7 +102,7 @@ describe('Multi-user notification spool isolation & OS reminder redaction (SEC-0
     const drainedByB = await servicesB.reminders.drainNativeNotifications((item) => servicesB.ingestion.ingestObservation(item));
     expect(drainedByB).toBe(0);
     expect(spooled).toHaveLength(1);
-    expect(await servicesB.ingestion.listUnclassified()).toHaveLength(0);
+    expect((await servicesB.transactions.search({}, null, 10)).items).toHaveLength(0);
 
     // Asha signs back in and drains her queued notification cleanly
     await switchUser();
@@ -117,7 +117,7 @@ describe('Multi-user notification spool isolation & OS reminder redaction (SEC-0
     expect(drainSpy).toHaveBeenCalledWith(userA.value.vault.userId);
     expect(ackSpy).toHaveBeenCalledWith(userA.value.vault.userId, ['evt-user-a-1']);
     expect(spooled).toHaveLength(0);
-    expect(await servicesA2.ingestion.listUnclassified()).toHaveLength(1);
+    expect((await servicesA2.transactions.search({}, null, 10)).items).toHaveLength(1);
 
     // Deleting Asha's profile clears native notification ownership so Rohan can later enable it cleanly
     const deleted = await deleteMyData('green-mango-42');

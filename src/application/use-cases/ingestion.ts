@@ -5,7 +5,6 @@ import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
 import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe, type MatchScore } from '../../domain/matching/matchScore';
 import { subtractPaise, type Paise } from '../../domain/money/paise';
 import {
-  isUnclassified,
   normalizeReference,
   resolveObservedStatus,
   type Transaction,
@@ -19,6 +18,8 @@ import {
 } from '../../domain/connectivity/observationParsers';
 import { parseReceiptText, RECEIPT_PARSER_VERSION } from '../../domain/connectivity/receiptParser';
 import { findPaymentAppByName, findPaymentAppByPackage } from '../../domain/connectivity/bankRegistry';
+import { AUTO_FILE_KEY, canClassify, guessCategoryName, isUnattendedSource, looksLikeOwnMoney } from '../../domain/transactions/autoFile';
+import type { Account } from '../../domain/accounts/account';
 import { sha256Hex } from '../../shared/sha256';
 import { err, ok, type Result } from '../../shared/result';
 import type { TrackerSource } from '../ports/platform';
@@ -92,6 +93,48 @@ export function ingestionUseCases(ctx: VaultContext) {
       at: now,
     });
     return true;
+  }
+
+  const autoFiling = async (r: VaultRepositories) => (await r.settings.get<boolean>(AUTO_FILE_KEY)) !== false;
+
+  /**
+   * Files a captured payment as spending or income so reports include it with no typing: the user's last choice
+   * for this merchant, then a known merchant name, then "Uncategorised" (flagged for review).
+   * Returns null when it must stay unclassified.
+   */
+  async function autoFile(r: VaultRepositories, tx: Transaction, account: Account, rawText: string) {
+    if (tx.status !== 'completed' || !isUnattendedSource(tx.source) || !(await autoFiling(r))) return null;
+    const incoming = tx.type === 'unclassified_incoming';
+    if (looksLikeOwnMoney(rawText, account.kind, incoming ? 'credit' : 'debit')) return null;
+    const type = incoming ? ('income' as const) : ('expense' as const);
+    const memory = await makeMerchantMemory(r, clock).merchantMemoryFor(tx.description);
+    if (memory && memory.targetType !== type) return null; // a remembered transfer or refund stays one tap in the queue
+    const cats = await r.categories.list({ kind: type });
+    const guess = memory || incoming ? null : guessCategoryName(tx.description);
+    const known = cats.find((c) => (memory ? c.id === memory.categoryId : c.name === guess));
+    const category = known ?? cats.find((c) => c.name === (incoming ? 'Uncategorised income' : 'Uncategorised'));
+    if (!category) return null;
+    return { type, categoryId: category.id, needsReview: !known };
+  }
+
+  /** A UPI reference seen leaving one of the user's accounts and arriving in another is one transfer. */
+  async function mergeSelfTransfer(r: VaultRepositories, account: Account, seen: { amount: Paise; localDate: LocalDate; reference: string | null; direction: 'debit' | 'credit'; status: TxStatus }) {
+    if (!seen.reference || seen.status !== 'completed' || !(await autoFiling(r))) return null;
+    const incoming = seen.direction === 'credit';
+    const opposite: Transaction['type'][] = incoming ? ['expense', 'unclassified_outgoing'] : ['income', 'unclassified_incoming'];
+    const other = (await r.imports.matchPoolAllAccounts({ amount: seen.amount, localDate: seen.localDate })).find(
+      (t) => t.reference === seen.reference && t.status === 'completed' && isUnattendedSource(t.source) && opposite.includes(t.type) && t.entries[0]?.accountId !== account.id,
+    );
+    if (!other) return null;
+    const theirs = await r.accounts.findById(other.entries[0]!.accountId);
+    if (!theirs) return null;
+    const built = buildLedgerEntries({ type: 'transfer', amount: seen.amount, from: incoming ? theirs : account, to: incoming ? account : theirs });
+    if (!built.ok) return null;
+    const { entries: _old, evidenceSources: _sources, ...before } = other;
+    const after: Transaction = { ...before, type: 'transfer', categoryId: null, needsReview: false, updatedAt: clock.now() };
+    await r.transactions.replace(after, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: after.id })));
+    await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: after.id, action: 'update', reason: 'auto_self_transfer', before, after, at: after.updatedAt });
+    return after.id;
   }
 
   async function ensurePaymentSource(
@@ -394,6 +437,14 @@ export function ingestionUseCases(ctx: VaultContext) {
         return { kind: 'needs_review_ambiguous_account', evidenceId, paymentSourceName: paymentSource?.name ?? null };
       }
 
+      const merged = await mergeSelfTransfer(r, account, {
+        amount: parsed.amountPaise, localDate, reference: parsed.reference, direction: parsed.direction, status: parsed.status,
+      });
+      if (merged) {
+        await r.imports.insertEvidence({ ...baseEvidence, state: 'linked', transactionId: merged, linkMethod: 'auto_exact' }, now);
+        return { kind: 'matched_existing', evidenceId, transactionId: merged, statusUpdated: false };
+      }
+
       const txType = parsed.direction === 'credit' ? 'unclassified_incoming' : 'unclassified_outgoing';
       const built = buildLedgerEntries({ type: txType, amount: parsed.amountPaise, account });
       if (!built.ok) {
@@ -426,6 +477,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         updatedAt: now,
       };
 
+      Object.assign(tx, await autoFile(r, tx, account, input.rawText));
       await r.transactions.insert(tx, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: txId })));
       await r.imports.insertEvidence(
         { ...baseEvidence, state: 'created_transaction', transactionId: txId, linkMethod: 'auto_exact' },
@@ -522,6 +574,17 @@ export function ingestionUseCases(ctx: VaultContext) {
         }
       }
 
+      const merged = await mergeSelfTransfer(r, account, {
+        amount: ev.amount, localDate, reference: ev.reference, direction: ev.direction, status: ev.parsedStatus ?? 'unknown',
+      });
+      if (merged) {
+        await r.imports.updateEvidenceAccount(ev.id, account.id, now);
+        await r.imports.setEvidenceState(ev.id, { state: 'linked', transactionId: merged, linkMethod: 'user_confirmed' }, now);
+        await r.imports.decideCandidates(ev.id, merged, now);
+        const transfer = await r.transactions.findById(merged);
+        return transfer ? ok(transfer) : err(notFound('transaction'));
+      }
+
       const txType = ev.direction === 'credit' ? 'unclassified_incoming' : 'unclassified_outgoing';
       const built = buildLedgerEntries({ type: txType, amount: ev.amount, account });
       if (!built.ok) return built;
@@ -550,6 +613,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         createdAt: now,
         updatedAt: now,
       };
+      Object.assign(tx, await autoFile(r, tx, account, ev.rawText ?? ''));
       await r.transactions.insert(tx, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: txId })));
       await r.imports.updateEvidenceAccount(ev.id, account.id, now);
       await r.imports.setEvidenceState(ev.id, { state: 'created_transaction', transactionId: txId, linkMethod: 'user_confirmed' }, now);
@@ -596,7 +660,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       if (!existing || existing.deletedAt) return err(notFound('transaction'));
       // Captured before the closure so the post-commit memory write can read it.
       learnedMerchant = existing.description;
-      if (!isUnclassified(existing.type)) {
+      if (!canClassify(existing)) {
         return err(invariant('classify.already', 'Only unclassified transactions can be classified with this action.'));
       }
       const primaryEntry = existing.entries[0];
@@ -604,7 +668,10 @@ export function ingestionUseCases(ctx: VaultContext) {
       const primaryAccount = await r.accounts.findById(primaryEntry.accountId);
       if (!primaryAccount) return err(notFound('account'));
 
-      const isIncoming = existing.type === 'unclassified_incoming';
+      const isIncoming = existing.type === 'unclassified_incoming' || existing.type === 'income';
+      if (existing.type === 'expense' && (await r.transactions.refundedTotal(existing.id)) > 0) {
+        return err(invariant('classify.has_refunds', 'Delete or unlink this expense’s refunds first.'));
+      }
       if (isIncoming && (v.targetType === 'expense' || v.targetType === 'cash_withdrawal')) {
         return err(invariant('classify.direction', 'An incoming amount cannot be classified as an expense or cash withdrawal.'));
       }
@@ -676,10 +743,10 @@ export function ingestionUseCases(ctx: VaultContext) {
 
       // The other side of this movement may already have been captured on its own: fold it in, or that account counts it twice.
       if (otherId && existing.status === 'completed') {
-        const opposite = isIncoming ? 'unclassified_outgoing' : 'unclassified_incoming';
+        const opposite: Transaction['type'][] = isIncoming ? ['unclassified_outgoing', 'expense'] : ['unclassified_incoming', 'income'];
         const gap = (d: LocalDate) => Math.abs(daysBetween(existing.localDate, d));
         const [twin] = (await r.imports.matchPool({ accountId: otherId, amount: existing.amount, localDate: existing.localDate }))
-          .filter((t) => t.type === opposite && t.status === 'completed' && gap(t.localDate) <= 1 && !(t.reference && existing.reference && t.reference !== existing.reference))
+          .filter((t) => canClassify(t) && opposite.includes(t.type) && t.status === 'completed' && gap(t.localDate) <= 1 && !(t.reference && existing.reference && t.reference !== existing.reference))
           .sort((a, b) => gap(a.localDate) - gap(b.localDate));
         if (twin) {
           for (const ev of await r.imports.evidenceForTransaction(twin.id)) {

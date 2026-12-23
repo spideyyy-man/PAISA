@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { MerchantMemoryEntry } from '../../domain/transactions/merchantMemory';
 import { StyleSheet, Text, View } from 'react-native';
 import { formatLocalDate, toLocalTime } from '../../domain/dates/localDate';
+import { canClassify } from '../../domain/transactions/autoFile';
 import { allowedTransitions, isUnclassified, TX_STATUS_LABEL, TX_TYPE_LABEL, type TxStatus } from '../../domain/transactions/transaction';
 import { Banner, BottomSheet, Button, Card, colors, Dialog, ErrorState, Icon, ListRow, MoneyText, Screen, ScreenHeader, SectionHeader, SelectField, SkeletonRows, space, StatusBadge, type } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
@@ -48,7 +49,7 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
     void (async () => {
       try {
         const det = await unwrap(services.transactions.details(routeId));
-        if (!alive || det.deletedAt || !isUnclassified(det.type)) return;
+        if (!alive || det.deletedAt || !canClassify(det)) return;
         setMerchantMemory(await services.catalog.merchantMemoryFor(det.description));
       } catch {
         // the main query surfaces load failures; the pre-fill is best-effort
@@ -81,7 +82,8 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
   const deleted = !!t.deletedAt;
   const editable = !deleted && t.type !== 'adjustment';
   const unclassified = !deleted && isUnclassified(t.type);
-  const isIncoming = t.type === 'unclassified_incoming';
+  const isIncoming = t.type === 'unclassified_incoming' || t.type === 'income';
+  const classifiable = !deleted && canClassify(t);
   const transitions = deleted ? [] : allowedTransitions(t.status);
 
   const openClassify = () => {
@@ -114,7 +116,7 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
             {formatLocalDate(t.localDate)} · {toLocalTime(t.occurredAt, t.tzOffsetMin)}
           </Text>
         </View>
-        {unclassified ? <Button label="Classify transaction" icon="tag" onPress={openClassify} /> : null}
+        {classifiable ? <Button label={unclassified ? 'Classify transaction' : 'Filed automatically · change'} variant={unclassified ? 'primary' : 'secondary'} icon="tag" onPress={openClassify} /> : null}
         {t.status !== 'completed' ? <Text style={type.caption}>{t.status === 'pending' ? 'Pending amounts are not part of your calculated balance yet.' : 'Not counted in balances or totals.'}</Text> : null}
       </Card>
 

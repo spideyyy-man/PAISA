@@ -174,6 +174,13 @@ The gate is that the amount must be equal. A different amount never becomes a ca
 
 Order: explicit import account (CSV) → alias match (`account_aliases`, exactly one hit) → SIM subscription mapping (Phase 2, exactly one confirmed mapping) → **otherwise Review Centre**. Ambiguity (two or more hits) is never guessed.
 
+### 5.1 Automatic filing of captured payments
+Setting `auto_file_captured` (on unless turned off). Applies to completed SMS, notification and provider events once the account is known; shared receipts still ask.
+- Category: the user's last choice for the merchant, else a known merchant name (debits only), else Uncategorised / Uncategorised income, flagged `needsReview`.
+- ATM, cash, wallet top-up and card-bill movements stay unclassified, as do merchants remembered as transfers or refunds.
+- A debit and a credit with the same UPI reference in two of the user's accounts become one transfer. Without a shared reference they are never merged.
+- A flagged transaction can still be reclassified, including into a transfer.
+
 ## 6. Reconciliation [R]
 
 1. The user enters (or an import supplies) a statement closing balance for a date.
