@@ -5,6 +5,7 @@ import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
 import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe, type MatchScore } from '../../domain/matching/matchScore';
 import { subtractPaise, type Paise } from '../../domain/money/paise';
 import {
+  isUnclassified,
   normalizeReference,
   resolveObservedStatus,
   type Transaction,
@@ -23,7 +24,7 @@ import type { Account } from '../../domain/accounts/account';
 import { sha256Hex } from '../../shared/sha256';
 import { err, ok, type Result } from '../../shared/result';
 import type { TrackerSource } from '../ports/platform';
-import type { Evidence, PaymentSource, VaultRepositories } from '../ports/repositories';
+import type { Evidence, PaymentSource, TransactionWithEntries, VaultRepositories } from '../ports/repositories';
 import { id, optionalId } from '../schemas';
 import { parseInput } from '../validate';
 import type { VaultContext } from './context';
@@ -78,7 +79,7 @@ export function ingestionUseCases(ctx: VaultContext) {
   const { repos, uow, clock, ids, events } = ctx;
 
   /** Applies a later observation's status to the transaction it was linked to; stale regressions are ignored. */
-  async function applyObservedStatus(r: VaultRepositories, tx: Transaction, observed: TxStatus, source: Evidence['source'], now: EpochMs): Promise<boolean> {
+  async function applyObservedStatus(r: VaultRepositories, tx: TransactionWithEntries, observed: TxStatus, source: Evidence['source'], now: EpochMs, rawText: string): Promise<boolean> {
     const resolution = resolveObservedStatus(tx.status, observed);
     if (!resolution.changed) return false;
     await r.transactions.setStatus(tx.id, resolution.nextStatus, now);
@@ -92,6 +93,12 @@ export function ingestionUseCases(ctx: VaultContext) {
       reason: `evidence:${source}`,
       at: now,
     });
+    if (resolution.nextStatus === 'completed' && isUnclassified(tx.type) && tx.entries[0]) {
+      const account = await r.accounts.findById(tx.entries[0].accountId);
+      const { entries, ...plain } = tx;
+      const filed = account && (await autoFile(r, { ...plain, status: 'completed' }, account, rawText));
+      if (filed) await r.transactions.replace({ ...plain, ...filed, status: 'completed', updatedAt: now }, entries);
+    }
     return true;
   }
 
@@ -404,7 +411,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         );
         let statusUpdated = false;
         if (existingTx && parsed.status) {
-          statusUpdated = await applyObservedStatus(r, existingTx, parsed.status, input.source, now);
+          statusUpdated = await applyObservedStatus(r, existingTx, parsed.status, input.source, now, input.rawText);
         }
         // Learn payment_source -> account mapping automatically when reliable evidence links them
         if (paymentSource && resolvedAcc) {
@@ -436,6 +443,21 @@ export function ingestionUseCases(ctx: VaultContext) {
       if (!account || account.archivedAt) {
         await r.imports.insertEvidence(baseEvidence, now);
         return { kind: 'needs_review_ambiguous_account', evidenceId, paymentSourceName: paymentSource?.name ?? null };
+      }
+
+      // Update observed bank balance if present in evidence
+      if (parsed.balancePaise !== null && parsed.balanceType) {
+        await r.accounts.updateBankBalance(
+          account.id,
+          {
+            bankBalance: parsed.balancePaise,
+            bankBalanceType: parsed.balanceType,
+            bankBalanceSource: input.source,
+            bankBalanceAt: now,
+            availableCredit: input.structured?.availableCreditPaise ?? null,
+          },
+          now,
+        );
       }
 
       const merged = await mergeSelfTransfer(r, account, {
@@ -485,21 +507,6 @@ export function ingestionUseCases(ctx: VaultContext) {
         now,
       );
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: txId, action: 'create', reason: `auto:${input.source}`, after: tx, at: now });
-
-      // Update observed bank balance if present in evidence
-      if (parsed.balancePaise !== null && parsed.balanceType) {
-        await r.accounts.updateBankBalance(
-          account.id,
-          {
-            bankBalance: parsed.balancePaise,
-            bankBalanceType: parsed.balanceType,
-            bankBalanceSource: input.source,
-            bankBalanceAt: now,
-            availableCredit: input.structured?.availableCreditPaise ?? null,
-          },
-          now,
-        );
-      }
 
       if (paymentSource) {
         await r.paymentSources.upsertMapping(
@@ -569,7 +576,7 @@ export function ingestionUseCases(ctx: VaultContext) {
           await r.imports.updateEvidenceAccount(ev.id, account.id, now);
           await r.imports.setEvidenceState(ev.id, { state: 'linked', transactionId: same.id, linkMethod: 'user_confirmed' }, now);
           await r.imports.decideCandidates(ev.id, same.id, now);
-          if (ev.parsedStatus) await applyObservedStatus(r, same, ev.parsedStatus, ev.source, now);
+          if (ev.parsedStatus) await applyObservedStatus(r, same, ev.parsedStatus, ev.source, now, ev.rawText ?? '');
           const linked = await r.transactions.findById(same.id);
           return linked ? ok(linked) : err(notFound('transaction'));
         }

@@ -139,15 +139,16 @@ export function summaryUseCases(ctx: VaultContext) {
     });
     const paid = new Map<string, { name: string; amount: number; count: number }>();
     for (const r of rows) {
-      if (r.type !== 'expense' || r.status !== 'completed') continue;
+      if ((r.type !== 'expense' && r.type !== 'refund') || r.status !== 'completed') continue;
       const key = merchantKeyOf(r.description);
       if (!key || key === 'outgoing payment') continue;
       const p = paid.get(key) ?? { name: r.description.trim(), amount: 0, count: 0 };
-      paid.set(key, { name: p.name, amount: p.amount + r.amount, count: p.count + 1 });
+      const bought = r.type === 'expense';
+      paid.set(key, { name: p.name, amount: p.amount + (bought ? r.amount : -r.amount), count: p.count + (bought ? 1 : 0) });
     }
     return ok({
       days,
-      payees: [...paid.values()].sort((a, b) => b.amount - a.amount).slice(0, 8) as AnalyticsResult['payees'],
+      payees: [...paid.values()].filter((p) => p.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 8) as AnalyticsResult['payees'],
       range,
       metrics: computePeriodMetrics(rows),
       previous: computePeriodMetrics(previous),

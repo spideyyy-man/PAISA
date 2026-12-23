@@ -71,6 +71,35 @@ test.each([['sms', 'notification'], ['notification', 'sms']] as const)('one paym
   expect((await v.summaries.periodSummary(weekRange(asLocalDate('2026-11-20')))).expenses).toBe(34000);
 });
 
+test('a category chosen for one unnamed payment is not copied to the next', async () => {
+  const { v, sms } = await setup();
+  const first = await sms('Rs. 15000.00 debited from A/c XX1111. UPI Ref: 611111111111');
+  await v.ingestion.classifyTransaction({ transactionId: first.id, targetType: 'expense', categoryId: await v.category('Rent') });
+  const next = await sms('Rs. 40.00 debited from A/c XX1111. UPI Ref: 612222222222', '11:00');
+  expect(next).toMatchObject({ categoryId: await v.category('Uncategorised'), needsReview: true });
+});
+
+test('a refund credit is not counted as income', async () => {
+  const { sms } = await setup();
+  const back = await sms('Refund of Rs. 500.00 credited to A/c XX1111. UPI Ref: 613333333333');
+  expect(back.type).toBe('unclassified_incoming');
+});
+
+test('a payment first seen as pending is filed once it completes', async () => {
+  const { sms } = await setup();
+  const first = await sms('Rs. 500.00 debited from A/c XX1111 to Swiggy is pending. UPI Ref: 614444444444');
+  expect(first).toMatchObject({ type: 'unclassified_outgoing', status: 'pending' });
+  const done = await sms('Rs. 500.00 debited from A/c XX1111 to Swiggy. UPI Ref: 614444444444', '10:05');
+  expect(done).toMatchObject({ id: first.id, type: 'expense', status: 'completed' });
+});
+
+test('the second half of a self-transfer still updates that account’s bank balance', async () => {
+  const { v, sbi, sms } = await setup();
+  await sms('Rs. 800.00 debited from A/c XX1111 to SBI. UPI Ref: 615555555555');
+  await sms('Rs. 800.00 credited to A/c XX2222. Avl Bal Rs. 20,000.00. UPI Ref: 615555555555', '10:01');
+  expect((await v.ctx.repos.accounts.findById(sbi))?.bankBalance).toBe(2000000);
+});
+
 test('cash and card-bill movements are left for the user, not counted as spending', async () => {
   const { sms } = await setup();
   const atm = await sms('Rs. 2000.00 withdrawn at ATM from A/c XX1111.');

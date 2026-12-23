@@ -34,7 +34,8 @@ export function merchantKeyOf(description: string | null | undefined): string | 
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 60);
-  return k.length ? k : null;
+  // The stand-in names for "no merchant" are not a merchant: remembering one would file every unnamed payment the same way.
+  return k.length && k !== 'outgoing payment' && k !== 'incoming transfer/receipt' ? k : null;
 }
 
 /** Validates a parsed memory entry shape; tolerate older/partial blobs. */

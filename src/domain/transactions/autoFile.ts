@@ -16,6 +16,8 @@ export const canClassify = (t: Pick<Transaction, 'type' | 'needsReview' | 'sourc
 /** Money that only moves between the user's own pockets: filing it as spending or income would count it twice. */
 export function looksLikeOwnMoney(text: string, accountKind: AccountKind, direction: 'debit' | 'credit'): boolean {
   if (/\batm\b|cash\s*(withdraw|deposit)|added to .{0,30}wallet|wallet\s*(top.?up|load)|self.?transfer/i.test(text)) return true;
+  // A refund is not income: it stays unclassified until it is linked to what was bought.
+  if (direction === 'credit' && /refund|revers/i.test(text)) return true;
   // On a card account a debit is a purchase, but a credit is usually the bill being paid.
   if (accountKind === 'credit_card') return direction === 'credit';
   return /credit\s*card|card\s*bill|\bcred\b/i.test(text);
