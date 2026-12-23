@@ -4,10 +4,11 @@ Local-first Android personal finance tracker for 2–3 independent users on one 
 
 **Download:** [latest release](https://github.com/spideyyy-man/PAISA/releases/latest).
 
-- `paisa-<version>.apk`: install from your phone's browser. No SMS or notification capture.
-- `paisa-<version>-autocapture.apk`: bank SMS and payment-notification capture. Install over USB (`adb install`), because Play Protect blocks it when sideloaded.
+`paisa-<version>.apk` captures bank SMS and payment-app notifications and files them automatically. Turn both on under Collection.
 
-Both are signed with the same key, so one can replace the other without losing data.
+- Play Protect may block installing it from a browser. If it does, install over USB: `adb install paisa-<version>.apk`.
+- For a sideloaded app, Android 13 and later asks you to "Allow restricted settings" (Settings → Apps → Paisa → ⋮) before granting SMS or notification access.
+- It is signed with the same key as earlier releases, so it updates them without losing data.
 
 Start with [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 

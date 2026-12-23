@@ -29,7 +29,7 @@ const COPY: Record<CollectionSource, { icon: IconName; title: string; body: stri
 };
 
 const NOTIF_UNAVAILABLE_BODY =
-  'Not in this version. Android blocks downloaded apps that read notifications, so automatic capture comes with the Google Play version of Paisa.';
+  'Not available in this build.';
 
 const SMS_AVAILABLE_BODY =
   "Reads only transaction alerts from your bank's official sender IDs (SBI, HDFC, ICICI, Axis, Kotak and more). Personal messages, promotions and OTPs are dropped without being stored.";
@@ -136,6 +136,9 @@ export function CollectionScreen() {
                   icon="settings"
                   onPress={() => void paisaAndroid.openNotificationAccessSettings()}
                 />
+              ) : null}
+              {isNotif && !notifGranted && !ownedByOtherProfile ? (
+                <Text style={type.caption}>If Android says this is a restricted setting, open Settings → Apps → Paisa, tap ⋮, choose “Allow restricted settings”, then try again.</Text>
               ) : null}
               {smsLive && h.enabled && !smsGranted && !ownedByOtherProfile ? (
                 <Button label="Open Paisa app settings" variant="secondary" icon="settings" onPress={() => void Linking.openSettings()} />

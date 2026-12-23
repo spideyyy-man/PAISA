@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import Constants from 'expo-constants';
-import { Text } from 'react-native';
+import { Text, View } from 'react-native';
 import type { ReminderSettings } from '../../application/use-cases/reminders';
-import { Button, Card, colors, ListRow, Screen, ScreenHeader, SectionHeader, SelectField, Toggle, type } from '../../design-system';
+import { Button, Card, colors, ListRow, Screen, ScreenHeader, SectionHeader, SelectField, space, Toggle, type } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
 import { usePreferences } from '../../app/state/preferences';
 import { useServices, useSession } from '../../app/state/session';
@@ -68,6 +68,7 @@ export function PreferencesScreen({ navigation }: AppScreen<'Preferences'>) {
                 { value: '22', label: '10:00 PM' },
               ]}
             />
+            <View style={{ height: space.sm }} />
             <Button
               label="Snooze for today"
               variant="secondary"

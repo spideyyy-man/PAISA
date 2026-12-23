@@ -187,7 +187,7 @@ export function catalogUseCases(ctx: VaultContext) {
   }
 
   async function setCollectionEnabled(source: CollectionSource, enabled: boolean): Promise<Result<void, AppError>> {
-    // Builds differ: link builds have neither; SMS needs a PAISA_SMS=1 build. Permission is asked below.
+    // A build may lack either capability. Permission is asked below.
     const unavailable =
       source === 'account_aggregator' ||
       (enabled && source === 'sms' && !(await paisaAndroid.isSmsReceiverDeclared())) ||

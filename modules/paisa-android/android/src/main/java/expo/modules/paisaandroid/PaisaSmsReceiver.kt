@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
 
-/** Registered only in Play builds made with PAISA_SMS=1 (plugins/withAutoCapture.js); bank SMS go to the same encrypted spool as payment notifications. */
+/** Registered by plugins/withAutoCapture.js; bank SMS go to the same encrypted spool as payment notifications. */
 class PaisaSmsReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return

@@ -131,11 +131,11 @@ export const paisaAndroid = {
     if (native) await native.cancelAllNotifications();
   },
   areNotificationsEnabled: async (): Promise<boolean> => (native ? native.areNotificationsEnabled() : false),
-  /** False in link builds (PAISA_CHANNEL=link), which leave the notification listener out. */
+  /** Whether the notification listener is in the manifest. */
   isNotificationCaptureAvailable: async (): Promise<boolean> => (native ? native.isNotificationCaptureAvailable() : false),
-  /** True only in Play builds made with PAISA_SMS=1, once Google approves the SMS declaration. */
+  /** True once the user grants RECEIVE_SMS. */
   isSmsCaptureAvailable: async (): Promise<boolean> => (native ? native.isSmsCaptureAvailable() : false),
-  /** The build includes SMS capture (PAISA_SMS=1); says nothing about the permission. */
+  /** The build includes SMS capture; says nothing about the permission. */
   isSmsReceiverDeclared: async (): Promise<boolean> => (native ? native.isSmsReceiverDeclared() : false),
   requestSmsPermission: async (): Promise<boolean> =>
     native ? (await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECEIVE_SMS)) === PermissionsAndroid.RESULTS.GRANTED : false,

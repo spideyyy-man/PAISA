@@ -34,5 +34,10 @@ const RULES: [RegExp, string][] = [
   [/pharm|apollo|\b1mg\b|hospital|clinic|medical/i, 'Health'],
 ];
 
-/** Expense category name for a well-known merchant, or null. */
-export const guessCategoryName = (merchant: string): string | null => RULES.find(([re]) => re.test(merchant))?.[1] ?? null;
+const INCOME_RULES: [RegExp, string][] = [
+  [/salary|payroll/i, 'Salary'],
+  [/\binterest\b|\bint\.?\s*(cr|paid)/i, 'Interest'],
+];
+
+/** Category name for a well-known merchant or kind of credit, or null. */
+export const guessCategoryName = (text: string, incoming = false): string | null => (incoming ? INCOME_RULES : RULES).find(([re]) => re.test(text))?.[1] ?? null;

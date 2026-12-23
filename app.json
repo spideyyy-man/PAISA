@@ -2,7 +2,7 @@
   "expo": {
     "name": "Paisa",
     "slug": "paisa",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -12,7 +12,7 @@
     ],
     "android": {
       "package": "app.paisa.tracker",
-      "versionCode": 2,
+      "versionCode": 3,
       "allowBackup": false,
       "adaptiveIcon": {
         "backgroundColor": "#131313",
@@ -22,7 +22,6 @@
       },
       "blockedPermissions": [
         "android.permission.READ_SMS",
-        "android.permission.RECEIVE_SMS",
         "android.permission.READ_CALL_LOG",
         "android.permission.READ_CONTACTS",
         "android.permission.ACCESS_FINE_LOCATION",

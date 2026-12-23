@@ -110,7 +110,8 @@ export function ingestionUseCases(ctx: VaultContext) {
     const memory = await makeMerchantMemory(r, clock).merchantMemoryFor(tx.description);
     if (memory && memory.targetType !== type) return null; // a remembered transfer or refund stays one tap in the queue
     const cats = await r.categories.list({ kind: type });
-    const guess = memory || incoming ? null : guessCategoryName(tx.description);
+    // A salary alert often names the employer only in the message body, never in the merchant.
+    const guess = memory ? null : guessCategoryName(incoming ? `${tx.description} ${rawText}` : tx.description, incoming);
     const known = cats.find((c) => (memory ? c.id === memory.categoryId : c.name === guess));
     const category = known ?? cats.find((c) => c.name === (incoming ? 'Uncategorised income' : 'Uncategorised'));
     if (!category) return null;

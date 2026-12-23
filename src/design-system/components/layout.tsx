@@ -140,8 +140,9 @@ export function IconButton({ icon, label, onPress, badge, color = colors.white }
 export function Card({ children, onPress, style, accessibilityLabel }: { children: ReactNode; onPress?: () => void; style?: ViewStyle; accessibilityLabel?: string }) {
   const press = usePressScale(0.98);
   if (!onPress) return <View style={[styles.card, style]}>{children}</View>;
+  // The press wrapper is the flex child, so it has to carry the card's share of the row.
   return (
-    <Animated.View style={press.style}>
+    <Animated.View style={[press.style, style?.flex ? { flex: style.flex } : null]}>
       <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress} onPressIn={press.onPressIn} onPressOut={press.onPressOut} style={[styles.card, style]}>
         {children}
       </Pressable>

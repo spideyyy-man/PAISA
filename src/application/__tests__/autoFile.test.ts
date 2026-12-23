@@ -60,6 +60,17 @@ test('a self-transfer whose second side needed an account picked is still one tr
   expect(done.ok && [done.value.id, done.value.type]).toEqual([out.id, 'transfer']);
 });
 
+test.each([['sms', 'notification'], ['notification', 'sms']] as const)('one payment seen by %s then %s is counted once', async (first, second) => {
+  const { v } = await setup();
+  const seen = {
+    sms: { source: 'sms' as const, sender: 'AD-HDFCBK', rawText: 'Rs. 340.00 debited from A/c XX1111 to Zomato. UPI Ref: 608888888888' },
+    notification: { source: 'notification' as const, packageName: 'com.google.android.apps.nbu.paisa.user', title: 'Payment sent', rawText: 'Paid ₹340.00 to Zomato from A/c XX1111' },
+  };
+  await v.ingestion.ingestObservation({ ...seen[first], occurredAt: at('10:00') });
+  await v.ingestion.ingestObservation({ ...seen[second], occurredAt: at('10:01') });
+  expect((await v.summaries.periodSummary(weekRange(asLocalDate('2026-11-20')))).expenses).toBe(34000);
+});
+
 test('cash and card-bill movements are left for the user, not counted as spending', async () => {
   const { sms } = await setup();
   const atm = await sms('Rs. 2000.00 withdrawn at ATM from A/c XX1111.');
@@ -72,6 +83,8 @@ test('merchant guesses prefer the narrower name; weeks run Monday to Sunday', ()
   expect(guessCategoryName('Amazon Prime Video')).toBe('Entertainment');
   expect(guessCategoryName('Swiggy Instamart')).toBe('Groceries');
   expect(guessCategoryName('Ravi Kumar')).toBeNull();
+  expect(guessCategoryName('ACME PAYROLL', true)).toBe('Salary');
+  expect(guessCategoryName('Swiggy', true)).toBeNull();
   expect(weekRange(asLocalDate('2026-11-22'))).toEqual({ start: '2026-11-16', end: '2026-11-22' });
 });
 
