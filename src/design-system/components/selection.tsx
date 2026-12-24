@@ -97,9 +97,9 @@ const styles = StyleSheet.create({
   box: { width: 24, height: 24, borderRadius: 6, borderWidth: 1.5, borderColor: colors.grey, alignItems: 'center', justifyContent: 'center' },
   boxOn: { backgroundColor: colors.lime, borderColor: colors.lime },
   flex: { flex: 1 },
-  chip: { height: 36, paddingHorizontal: space.lg, borderRadius: radius.pill, backgroundColor: colors.card, borderWidth: 1, borderColor: 'transparent', justifyContent: 'center' },
+  chip: { minHeight: 36, paddingHorizontal: space.lg, borderRadius: radius.pill, backgroundColor: colors.card, borderWidth: 1, borderColor: 'transparent', justifyContent: 'center' },
   chipOn: { backgroundColor: colors.limeSoft, borderColor: colors.lime },
   segment: { flexDirection: 'row', backgroundColor: colors.card, borderRadius: radius.button, padding: 4 },
-  segmentItem: { flex: 1, height: 44, borderRadius: radius.input, alignItems: 'center', justifyContent: 'center' },
+  segmentItem: { flex: 1, minHeight: 44, borderRadius: radius.input, alignItems: 'center', justifyContent: 'center' },
   segmentOn: { backgroundColor: colors.lime },
 });

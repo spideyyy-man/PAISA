@@ -118,7 +118,7 @@ export function SelectField<T extends string>({
         style={[styles.select, !!error && { borderColor: colors.danger }]}
       >
         {selected?.icon ? <Icon name={selected.icon} color={colors.grey} size={20} /> : null}
-        <Text style={[type.bodyMedium, styles.flex, !selected && { color: colors.disabled }]} numberOfLines={1}>
+        <Text style={[type.bodyMedium, styles.flex, !selected && { color: colors.grey }]} numberOfLines={1}>
           {selected?.label ?? placeholder}
         </Text>
         <Animated.View style={chevron}>
@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
   dialogWrap: { justifyContent: 'center', padding: space.xl },
   dialog: { backgroundColor: colors.card, borderRadius: radius.card, padding: space.xl, gap: space.md },
   dialogActions: { flexDirection: 'row', gap: space.md, marginTop: space.sm },
-  select: { height: size.control, borderRadius: radius.input, backgroundColor: colors.input, flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.lg, borderWidth: 1.5, borderColor: 'transparent' },
+  select: { minHeight: size.control, borderRadius: radius.input, backgroundColor: colors.input, flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.lg, borderWidth: 1.5, borderColor: colors.outline },
   option: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 56 },
   optionIcon: { width: 40, height: 40, borderRadius: radius.input, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
 });

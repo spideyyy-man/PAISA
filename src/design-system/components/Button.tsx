@@ -79,11 +79,11 @@ export function Button({ label, onPress, variant = 'primary', loading, success, 
 }
 
 const styles = StyleSheet.create({
-  base: { height: size.control, borderRadius: radius.button, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.xl },
+  base: { minHeight: size.control, borderRadius: radius.button, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.xl },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   primary: { backgroundColor: colors.lime },
   secondary: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.divider },
   danger: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.danger },
-  ghost: { backgroundColor: 'transparent', height: size.touch },
+  ghost: { backgroundColor: 'transparent', minHeight: size.touch },
   disabled: { opacity: 0.4 },
 });

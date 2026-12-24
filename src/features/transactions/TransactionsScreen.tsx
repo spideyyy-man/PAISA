@@ -32,7 +32,7 @@ type Row =
 
 const CHIPS: { value: Chip; label: string }[] = [
   { value: 'all', label: 'All' }, { value: 'unclassified', label: 'Unclassified' }, { value: 'income', label: 'Income' }, { value: 'expense', label: 'Expense' },
-  { value: 'transfer', label: 'Transfer' }, { value: 'refund', label: 'Refund' }, { value: 'pending', label: 'Pending' },
+  { value: 'transfer', label: 'Transfer' }, { value: 'refund', label: 'Refund' }, { value: 'pending', label: 'Not cleared' },
 ];
 const CHIP_TYPES: Partial<Record<Chip, TxType[]>> = {
   unclassified: ['unclassified_incoming', 'unclassified_outgoing'],
@@ -323,7 +323,12 @@ export function TransactionsScreen({ navigation, route }: Props) {
           item.kind === 'header' ? (
             <Text style={[type.captionMedium, styles.dayHeader]}>{item.label}</Text>
           ) : item.kind === 'ev' ? (
-            <UnassignedRow item={item.item} onPress={() => navigation.navigate(item.item.duplicate ? 'DuplicateReview' : 'UnmatchedReview')} />
+            <UnassignedRow item={item.item} onPress={() => {
+              const e = item.item.evidence;
+              // Captured payments are handled in Pending; statement rows keep their review screens.
+              if (e.source !== 'csv_import' && e.amount && e.direction) navigation.navigate('MainTabs', { screen: 'Pending' });
+              else navigation.navigate(item.item.duplicate ? 'DuplicateReview' : 'UnmatchedReview');
+            }} />
           ) : (
             <TransactionRow
               item={item.item}

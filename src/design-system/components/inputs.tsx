@@ -37,7 +37,7 @@ export function TextField({ label, error, helper, prefix, secure, editable = tru
           {...rest}
           accessibilityLabel={label}
           accessibilityHint={error ?? helper}
-          placeholderTextColor={colors.disabled}
+          placeholderTextColor={colors.grey}
           selectionColor={colors.lime}
           cursorColor={colors.lime}
           editable={editable}
@@ -94,7 +94,7 @@ export function AmountInput({ value, onChangeText, error, label = 'Amount', auto
           onChangeText={(t) => onChangeText(t.replace(/[^0-9.,]/g, ''))}
           keyboardType="decimal-pad"
           placeholder="0"
-          placeholderTextColor={colors.disabled}
+          placeholderTextColor={colors.grey}
           selectionColor={colors.lime}
           cursorColor={colors.lime}
           autoFocus={autoFocus}
@@ -117,7 +117,7 @@ export function SearchField({ value, onChangeText, placeholder = 'Search', onClo
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        placeholderTextColor={colors.disabled}
+        placeholderTextColor={colors.grey}
         selectionColor={colors.lime}
         cursorColor={colors.lime}
         autoFocus
@@ -139,11 +139,11 @@ export function SearchField({ value, onChangeText, placeholder = 'Search', onClo
 const styles = StyleSheet.create({
   wrap: { gap: space.sm },
   field: {
-    height: size.control,
+    minHeight: size.control,
     borderRadius: radius.input,
     backgroundColor: colors.input,
     borderWidth: 1.5,
-    borderColor: 'transparent',
+    borderColor: colors.outline,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: space.lg,

@@ -6,6 +6,8 @@ export const colors = {
   card: '#202020',
   input: '#1C1C1C',
   divider: '#303030',
+  /** Field edges: 3:1 against a card (WCAG 1.4.11). */
+  outline: '#6B6B6B',
   white: '#FFFFFF',
   grey: '#8F8F8F',
   disabled: '#5C5C5C',

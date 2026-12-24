@@ -90,8 +90,8 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
     const m = merchantMemory;
     const defType = m?.targetType ?? (isIncoming ? 'income' : 'expense');
     setTargetType(defType);
-    const cats = categories.filter((c) => c.kind === (defType === 'income' ? 'income' : 'expense'));
-    setTargetCatId(m?.categoryId ?? cats[0]?.id ?? null);
+    // Never preselect an arbitrary category: one tap on Save would misfile it.
+    setTargetCatId(m?.categoryId ?? null);
     setTargetAcctId(m?.counterpartyAccountId ?? accounts.find((a) => a.id !== t.accounts[0]?.id)?.id ?? null);
     setClassifyOpen(true);
   };
@@ -233,6 +233,7 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
           <Button
             label="Save classification"
             loading={busy}
+            disabled={targetType === 'expense' || targetType === 'income' || targetType === 'refund' ? !targetCatId : !targetAcctId}
             onPress={() =>
               void run(
                 () =>
@@ -251,6 +252,7 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
           />
         }
       >
+        {error ? <Banner tone="danger" text={error} /> : null}
         {merchantMemory ? (
           <Text style={type.caption}>
             Pre-filled from how you classified {t.description} last time. Change anything before saving.
@@ -261,8 +263,7 @@ export function TransactionDetailsScreen({ navigation, route }: AppScreen<'Trans
           value={targetType}
           onChange={(v) => {
             setTargetType(v);
-            if (v === 'expense' || v === 'refund') setTargetCatId(categories.find((c) => c.kind === 'expense')?.id ?? null);
-            else if (v === 'income') setTargetCatId(categories.find((c) => c.kind === 'income')?.id ?? null);
+            setTargetCatId(null);
           }}
           options={
             isIncoming
