@@ -1,6 +1,6 @@
 import { useNavigation } from '@react-navigation/native';
 import { Card, EmptyState, ErrorState, ListRow, Screen, ScreenHeader, SkeletonRows } from '../../design-system';
-import { nextNonce, type AppScreen } from '../../app/navigation/routes';
+import type { AppScreen } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
 import { useQuery } from '../../app/useQuery';
 
@@ -13,7 +13,7 @@ export function NotificationsScreen({ navigation }: AppScreen<'Notifications'>) 
   const onTarget = (target: 'Transactions/Unassigned' | 'Main/Accounts' | 'Settings/CollectionHealth' | 'Backup' | 'ReconcileAccount') => {
     switch (target) {
       case 'Transactions/Unassigned':
-        navigation.navigate('MainTabs', { screen: 'Transactions', params: { nonce: nextNonce(), filters: { types: ['unclassified_incoming', 'unclassified_outgoing'], label: 'Needs your attention' } } });
+        navigation.navigate('MainTabs', { screen: 'Pending' });
         return;
       case 'ReconcileAccount':
         navigation.navigate('Reconcile');

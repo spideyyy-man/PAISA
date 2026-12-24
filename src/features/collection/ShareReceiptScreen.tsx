@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 import { paisaAndroid, type NativeSharePayload } from '../../../modules/paisa-android';
 import { parseReceiptText, validateSharePayload } from '../../domain/connectivity/receiptParser';
-import type { LocalDate } from '../../domain/dates/localDate';
+import { formatLocalDate, type LocalDate } from '../../domain/dates/localDate';
 import { formatPaise, parsePaise, paiseToInput } from '../../domain/money/paise';
 import type { TxStatus } from '../../domain/transactions/transaction';
 import {
@@ -21,7 +21,7 @@ import {
   type,
 } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
-import { useServices } from '../../app/state/session';
+import { useServices, useSession } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
 
 /** What was actually persisted; every screen message is derived from this, never from the form state. */
@@ -61,10 +61,10 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   // Unknown until the receipt says so or the user picks; never defaulted.
   const [direction, setDirection] = useState<'debit' | 'credit' | null>(null);
   const [accountId, setAccountId] = useState<string | null>(null);
+  /** A payment already in the books that this receipt seems to describe. */
+  const [recorded, setRecorded] = useState<Awaited<ReturnType<typeof services.pending.findRecorded>>>(null);
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [parsedStatus, setParsedStatus] = useState<TxStatus>('unknown');
-  /** Only for an `unknown` receipt: the user may state that it went through. Confidence never does. */
-  const [userConfirmedCompleted, setUserConfirmedCompleted] = useState(false);
   const saving = useRef(false);
   const [ambiguousAmount, setAmbiguousAmount] = useState(false);
   const [confidence, setConfidence] = useState(0);
@@ -96,6 +96,13 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         let text = pending.text ?? '';
         if (pending.kind === 'image' && pending.fileUri) {
           text = await paisaAndroid.recognizeTextFromImage(pending.fileUri);
+        } else if (pending.kind === 'pdf' && pending.fileUri) {
+          const pdf = await paisaAndroid.extractPdfText(pending.fileUri, null);
+          if (pdf.status !== 'ok') {
+            setError('Could not read this PDF. Share a screenshot of the receipt instead.');
+            return;
+          }
+          text = pdf.text;
         }
         if (!alive) return;
         setRawText(text);
@@ -111,6 +118,18 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         setConfidence(parsed.confidence);
         setAccountHint(parsed.accountHintLast4);
         setAppName(parsed.paymentAppName);
+        // Anything captured since the app was last open has to be in the books before we compare.
+        const userId = useSession.getState().vault?.userId;
+        await services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item), { userId }).catch(() => undefined);
+        if (parsed.amountPaise && !parsed.ambiguousAmount && parsed.direction) {
+          const found = await services.pending.findRecorded({
+            amount: parsed.amountPaise,
+            direction: parsed.direction,
+            localDate: parsed.localDate ?? services.summaries.today(),
+            reference: parsed.reference,
+          });
+          if (alive) setRecorded(found);
+        }
       } catch (e) {
         if (alive) setError(e instanceof Error ? e.message : 'Could not read the shared receipt.');
       } finally {
@@ -127,13 +146,13 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
 
   /**
    * Save, then report exactly what the ingestion pipeline persisted:
-   *  - status is the receipt's own (completed/pending/failed/reversed) or `unknown`; only the user can
-   *    confirm an unknown receipt as completed. Parser confidence never changes status.
+   *  - status is the receipt's own; approving an `unknown` receipt marks it completed. Parser confidence
+   *    never changes status.
    *  - without an identifiable account the receipt is kept as evidence and listed as Unassigned in
    *    Transactions, where picking an account posts it once.
    *  - the pending share is cleared only after ingestion succeeded.
    */
-  const handleSave = async (classifyNow: boolean) => {
+  const handleSave = async () => {
     if (saving.current) return;
     const amt = parsePaise(amountText);
     if (!amt.ok || amt.value <= 0) {
@@ -147,7 +166,8 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
     saving.current = true;
     setBusy(true);
     setError(null);
-    const saveStatus: TxStatus = parsedStatus === 'unknown' && userConfirmedCompleted ? 'completed' : parsedStatus;
+    // Approving is the user saying it went through.
+    const saveStatus: TxStatus = parsedStatus === 'unknown' ? 'completed' : parsedStatus;
     try {
       const res = await services.ingestion.ingestObservation({
         source: 'share_intent',
@@ -173,7 +193,10 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
       switch (out.kind) {
         case 'created_unclassified': {
           let classifyError: string | null = null;
-          if (classifyNow && categoryId) {
+          // A receipt that says it has not gone through must not be ticked as completed.
+          if (!categoryId && saveStatus !== 'completed') classifyError = null;
+          else if (!categoryId) await services.pending.record({ id: out.transactionId, kind: 'tx' }, { amount: amt.value, accountId: out.accountId, targetType: direction === 'credit' ? 'income' : 'expense', categoryId: null, counterpartyAccountId: null });
+          else {
             const c = await services.ingestion.classifyTransaction({ transactionId: out.transactionId, targetType: direction === 'credit' ? 'income' : 'expense', categoryId });
             if (!c.ok) classifyError = c.error.message;
           }
@@ -187,6 +210,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
           next = { kind: 'duplicate' };
           break;
         case 'needs_review_ambiguous_account':
+          await services.pending.record({ id: out.evidenceId, kind: 'evidence' }, { amount: amt.value, accountId: null, targetType: 'expense', categoryId: null, counterpartyAccountId: null });
           next = { kind: 'saved_needs_account' };
           break;
         case 'needs_review_candidates':
@@ -211,14 +235,14 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
 
   if (loading || accState.status === 'loading') return <Screen><SkeletonRows count={5} /></Screen>;
   if (outcome) {
-    const toTransactions = () => navigation.replace('MainTabs', { screen: 'Transactions' });
+    const toPending = () => navigation.replace('MainTabs', { screen: 'Pending' });
     const view: { title: string; body: string; action: { label: string; onPress: () => void } } = (() => {
       switch (outcome.kind) {
         case 'saved':
           return {
             title: outcome.classifyError ? 'Saved, but not classified' : 'Receipt saved',
             body: outcome.classifyError
-              ? `Saved to ${outcome.accountName ?? 'your account'}, but the category was not applied: ${outcome.classifyError} It stays Unclassified in Transactions.`
+              ? `Saved to ${outcome.accountName ?? 'your account'}, but the category was not applied: ${outcome.classifyError} It is waiting in Pending.`
               : `Saved to ${outcome.accountName ?? 'your account'}. You will see it in Transactions.`,
             action: { label: 'Open transaction', onPress: () => navigation.replace('TransactionDetails', { id: outcome.transactionId }) },
           };
@@ -233,20 +257,20 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         case 'saved_needs_account':
           return {
             title: 'Saved — needs an account',
-            body: 'Saved, but no account matched automatically, so it is not in any balance yet. It is listed as Unassigned at the top of Transactions. Pick an account from Transactions.',
-            action: { label: 'Open Transactions', onPress: toTransactions },
+            body: 'Saved, but no account matched, so it is not in any balance yet. Pick the account in Pending.',
+            action: { label: 'Open Pending', onPress: toPending },
           };
         case 'saved_possible_duplicate':
           return {
             title: 'Saved — check for a duplicate',
-            body: `Saved, but it looks like ${outcome.candidateCount === 1 ? 'a transaction' : `${outcome.candidateCount} transactions`} you already have, so it was not added twice. Confirm it from the Unassigned list in Transactions.`,
-            action: { label: 'Open Transactions', onPress: toTransactions },
+            body: `Saved, but it looks like ${outcome.candidateCount === 1 ? 'a transaction' : `${outcome.candidateCount} transactions`} you already have, so it was not added twice. Tick or cross it in Pending.`,
+            action: { label: 'Open Pending', onPress: toPending },
           };
         case 'saved_evidence_only':
           return {
             title: 'Kept, not added',
-            body: 'The receipt was kept, but it could not be turned into a transaction. It is listed as Unassigned in Transactions, where you can finish or ignore it.',
-            action: { label: 'Open Transactions', onPress: toTransactions },
+            body: 'The receipt was kept, but it could not be turned into a transaction. You can find it in Transactions.',
+            action: { label: 'Done', onPress: navigation.goBack },
           };
       }
     })();
@@ -256,6 +280,39 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         <Card>
           <Text style={type.cardTitle}>{view.title}</Text>
           <Text style={[type.body, { color: colors.grey, marginTop: space.sm }]}>{view.body}</Text>
+        </Card>
+      </Screen>
+    );
+  }
+  if (recorded) {
+    const done = async () => {
+      await paisaAndroid.clearPendingShare().catch(() => undefined);
+    };
+    return (
+      <Screen
+        footer={
+          <View style={{ gap: space.sm }}>
+            <Button
+              label={recorded.waiting ? 'Add details in Pending' : 'Open transaction'}
+              icon="arrow-right"
+              onPress={() =>
+                void done().then(() =>
+                  recorded.waiting ? navigation.replace('MainTabs', { screen: 'Pending' }) : navigation.replace('TransactionDetails', { id: recorded.id }),
+                )
+              }
+            />
+            <Button label="It is a different payment" variant="secondary" onPress={() => setRecorded(null)} />
+            <Button label="Close" variant="ghost" onPress={() => void done().then(() => navigation.goBack())} />
+          </View>
+        }
+      >
+        <ScreenHeader title="Shared receipt" onBack={navigation.goBack} />
+        <Card>
+          <Text style={type.cardTitle}>Already recorded</Text>
+          <Text style={[type.body, { color: colors.grey, marginTop: space.sm }]}>
+            {formatPaise(recorded.amount)} · {recorded.description} · {formatLocalDate(recorded.localDate)}
+            {recorded.waiting ? '. Its details are still waiting in Pending.' : '. Nothing new was added.'}
+          </Text>
         </Card>
       </Screen>
     );
@@ -284,22 +341,21 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
           text: ambiguousAmount
             ? `Multiple amounts or uncertain text detected (${confidence}% confidence). Enter the amount that was paid, and check the date and direction.`
             : !direction
-              ? 'Could not tell whether money went out or came in. Choose the direction before saving.'
-              : `Multiple amounts or uncertain text detected (${confidence}% confidence). Verify the amount, date, and direction.`,
+              ? 'Could not tell whether money went out or came in. Choose the direction before approving.'
+              : `Multiple amounts or uncertain text detected (${confidence}% confidence). Check the amount, date, and direction.`,
         }
       : {
           tone: 'info',
           icon: 'info',
-          text: `Extracted with ${confidence}% confidence. Confirm the date and details below, then save.`,
+          text: `Extracted with ${confidence}% confidence. Check the details below, then approve.`,
         };
 
   return (
     <Screen
       footer={
-        <View style={{ gap: space.sm }}>
-          <Button label={categoryId ? 'Save & classify' : 'Save receipt'} icon="check" onPress={() => void handleSave(true)} loading={busy} />
-          <Button label="Skip for now (no category)" variant="secondary" onPress={() => void handleSave(false)} disabled={busy} />
-          <Button label="Discard" variant="ghost" onPress={() => void handleDiscard()} disabled={busy} />
+        <View style={{ flexDirection: 'row', gap: space.md }}>
+          <Button label="Discard" icon="x" variant="secondary" onPress={() => void handleDiscard()} disabled={busy} style={{ flex: 1 }} />
+          <Button label="Approve" icon="check" onPress={() => void handleSave()} loading={busy} style={{ flex: 1 }} />
         </View>
       }
     >
@@ -321,17 +377,6 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         <DateField label="Receipt date" value={receiptDate} onChange={setReceiptDate} maximumDate={today} />
         <TextField label="Merchant / Payee" value={merchant} onChangeText={setMerchant} maxLength={60} />
         <TextField label="UTR / Reference (optional)" value={reference} onChangeText={setReference} maxLength={64} />
-        {parsedStatus === 'unknown' ? (
-          <SelectField
-            label="Did this payment go through?"
-            value={userConfirmedCompleted ? 'yes' : 'unsure'}
-            onChange={(v) => setUserConfirmedCompleted(v === 'yes')}
-            options={[
-              { value: 'unsure', label: 'Not sure — keep it unconfirmed' },
-              { value: 'yes', label: 'Yes, it was completed' },
-            ]}
-          />
-        ) : null}
         <SelectField
           label="Account"
           value={accountId}
@@ -346,19 +391,11 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
           value={categoryId}
           onChange={setCategoryId}
           options={[
-            { value: '', label: 'Skip — leave unclassified' },
+            { value: '', label: 'Later — keep in Pending' },
             ...categories.map((c) => ({ value: c.id, label: c.name })),
           ]}
         />
       </Card>
-      {rawText ? (
-        <Card>
-          <Text style={type.captionMedium}>Extracted receipt text</Text>
-          <Text style={[type.caption, { color: colors.grey, marginTop: 4 }]} numberOfLines={6}>
-            {rawText}
-          </Text>
-        </Card>
-      ) : null}
       {error ? <Banner tone="danger" text={error} /> : null}
     </Screen>
   );

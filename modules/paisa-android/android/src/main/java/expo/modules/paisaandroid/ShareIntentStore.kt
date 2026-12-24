@@ -26,28 +26,37 @@ object ShareIntentStore {
     if (intent == null) return
     // Reopening from Recents replays the original intent; that share was already handled.
     if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
-    if (intent.action != Intent.ACTION_SEND) return
+    if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
     val type = intent.type ?: return
 
-    if (type == "text/plain") {
-      val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+    // Some apps attach the receipt as a list, and some send only text whatever type they declare.
+    @Suppress("DEPRECATION")
+    val uri: Uri? =
+      if (intent.action == Intent.ACTION_SEND_MULTIPLE) intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.firstOrNull()
+      else intent.getParcelableExtra(Intent.EXTRA_STREAM)
+    val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
+    val mime = uri?.let { context.contentResolver.getType(it) } ?: type
+    val kind = when {
+      uri == null -> "text"
+      mime.startsWith("image/") -> "image"
+      mime == "application/pdf" -> "pdf"
+      else -> "text"
+    }
+
+    if (kind == "text") {
       if (sharedText.isNullOrEmpty()) return
       val size = sharedText.toByteArray(Charsets.UTF_8).size.toLong()
-      save(context, type, "text", sharedText.take(10000), null, size)
+      save(context, "text/plain", "text", sharedText.take(10000), null, size)
       return
     }
 
-    if (type.startsWith("image/")) {
-      @Suppress("DEPRECATION")
-      val uri: Uri = intent.getParcelableExtra(Intent.EXTRA_STREAM) ?: return
-      val size = queryFileSize(context, uri)
-      if (size != null && size > MAX_FILE_BYTES) {
-        save(context, type, "image", null, null, size)
-        return
-      }
-      val copied = copyToPrivate(context, uri) ?: return
-      save(context, type, "image", null, copied, copied.length())
+    val size = queryFileSize(context, uri!!)
+    if (size != null && size > MAX_FILE_BYTES) {
+      save(context, mime, kind, null, null, size)
+      return
     }
+    val copied = copyToPrivate(context, uri) ?: return
+    save(context, mime, kind, null, copied, copied.length())
   }
 
   private fun save(context: Context, mimeType: String, kind: String, text: String?, image: File?, size: Long) {

@@ -8,6 +8,7 @@ import { importUseCases } from '../application/use-cases/imports';
 import { ingestionUseCases } from '../application/use-cases/ingestion';
 import { reconciliationUseCases } from '../application/use-cases/reconciliation';
 import { reviewUseCases } from '../application/use-cases/review';
+import { pendingUseCases } from '../application/use-cases/pending';
 import { notificationUseCases } from '../application/use-cases/notifications';
 import { reminderUseCases } from '../application/use-cases/reminders';
 import { summaryUseCases } from '../application/use-cases/summaries';
@@ -31,6 +32,7 @@ export function createVaultServices(ctx: VaultContext, connectivityProvider: Ban
     ingestion: ingestionUseCases(ctx),
     connectivity: connectivityUseCases({ ...ctx, connectivityProvider }),
     review: reviewUseCases(ctx),
+    pending: pendingUseCases(ctx),
     reconciliation: reconciliationUseCases(ctx),
     events: ctx.events,
   };

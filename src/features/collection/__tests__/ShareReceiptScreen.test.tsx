@@ -90,13 +90,12 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
 
-    expect(await screen.findByText(/Confirm the date and details below, then save\./)).toBeTruthy();
+    expect(await screen.findByText(/Check the details below, then approve\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Receipt date: 15 Nov 2026. Change' })).toBeTruthy();
 
-    // Enforce input maxLengths and 6-line OCR preview truncation
+    // Enforce input maxLengths
     expect(screen.getByLabelText('Merchant / Payee').props.maxLength).toBe(60);
     expect(screen.getByLabelText('UTR / Reference (optional)').props.maxLength).toBe(64);
-    expect(screen.getByText(/Blue Tokai/).props.numberOfLines).toBe(6);
 
     // Edit date to 12 Nov 2026 via DateField
     await fireEvent.press(screen.getByRole('button', { name: 'Receipt date: 15 Nov 2026. Change' }));
@@ -106,7 +105,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     await fireEvent.press(screen.getByRole('button', { name: /^Account:/ }));
     await fireEvent.press(await screen.findByRole('button', { name: 'HDFC Savings' }));
 
-    await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
 
     await waitFor(async () => {
       const list = await v.ingestion.listUnclassified();
@@ -138,7 +137,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     // Zero / invalid amount shows danger validation banner without calling ingestObservation
     await fireEvent.changeText(screen.getByLabelText('Amount (₹)'), '0');
-    await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText('Enter a valid amount.')).toBeTruthy();
     expect(ingestSpy).not.toHaveBeenCalled();
     await u.unmount();
@@ -155,7 +154,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     const route = { key: 'ShareReceipt', name: 'ShareReceipt' } as never;
 
     const first = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={route} />);
-    await fireEvent.press(await screen.findByRole('button', { name: 'Save receipt' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Approve' }));
     await waitFor(async () => {
       const accounts = await v.ctx.repos.accounts.list();
       const tx = (await v.ingestion.listUnclassified())[0];
@@ -165,9 +164,9 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     get.mockResolvedValue(share('Paid ₹90 to Cafe\n15 Nov 2026\nCompleted'));
     const second = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={route} />);
-    await fireEvent.press(await screen.findByRole('button', { name: 'Save receipt' }));
+    await fireEvent.press(await screen.findByRole('button', { name: 'Approve' }));
     expect(await screen.findByText('Saved — needs an account')).toBeTruthy();
-    expect(await screen.findByText(/Pick an account from Transactions\./)).toBeTruthy();
+    expect(await screen.findByText(/Pick the account in Pending\./)).toBeTruthy();
     await second.unmount();
   });
 
@@ -201,7 +200,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     await fireEvent.press(screen.getByRole('button', { name: /^Account:/ }));
     await fireEvent.press(await screen.findByRole('button', { name: 'SBI Savings' }));
-    await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
 
     await waitFor(async () => {
       const list = await v.ingestion.listUnclassified();
@@ -214,7 +213,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     expect(bal.ok && bal.value.accounts[0]!.calculated).toBe(200000);
     await u.unmount();
   });
-  it('never defaults an unknown direction to debit, and keeps an unknown status unconfirmed', async () => {
+  it('never defaults an unknown direction to debit; approving confirms an unknown status', async () => {
     const { v, nav } = await mountVault();
     const acc = await v.accounts.create({ name: 'SBI', kind: 'savings', last4: '4444', openingBalance: 100000, openingBalanceDate: '2026-11-01' });
     if (!acc.ok) throw new Error('setup');
@@ -224,17 +223,17 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
 
     expect(await screen.findByText(/Could not tell whether money went out or came in/)).toBeTruthy();
-    await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText('Choose whether money went out or came in.')).toBeTruthy();
     expect(ingestSpy).not.toHaveBeenCalled();
 
     await fireEvent.press(screen.getByRole('button', { name: /^Direction:/ }));
     await fireEvent.press(await screen.findByRole('button', { name: 'Money out (Debit)' }));
-    await fireEvent.press(screen.getByRole('button', { name: 'Save receipt' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
     await waitFor(async () => {
       const list = await v.ingestion.listUnclassified();
       expect(list).toHaveLength(1);
-      expect(list[0]!.status).toBe('unknown');
+      expect(list[0]!.status).toBe('completed');
     });
     expect(await screen.findByText(/Saved to SBI\./)).toBeTruthy();
     await u.unmount();
@@ -251,7 +250,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     await fireEvent.press(await screen.findByRole('button', { name: /^Category \(optional\):/ }));
     await fireEvent.press(await screen.findByRole('button', { name: 'Food & Dining' }));
-    await fireEvent.press(screen.getByRole('button', { name: 'Save & classify' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText('Saved, but not classified')).toBeTruthy();
     expect(await screen.findByText(/Choose an active expense category\./)).toBeTruthy();
     expect(await v.ingestion.listUnclassified()).toHaveLength(1);

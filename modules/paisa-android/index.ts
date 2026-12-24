@@ -19,7 +19,7 @@ export type NativePdfText = { status: 'ok'; text: string } | { status: 'password
 export const SMS_SPOOL_PREFIX = 'sms:';
 
 export type NativeSharePayload = {
-  kind: 'text' | 'image';
+  kind: 'text' | 'image' | 'pdf';
   mimeType: string;
   text: string | null;
   fileUri: string | null;
@@ -77,6 +77,7 @@ type NativeModuleShape = {
   showTransactionTracked(event: NativeTrackedEvent): Promise<boolean>;
   /** No-op if no matching notification is visible. */
   cancelTransactionTracked(transactionId: string): Promise<void>;
+  cancelCaptureAlerts(): Promise<void>;
   /** Whether the app can post notifications at all (denied → returns false; quiet channel returns true). */
   canNotifyUser(): Promise<boolean>;
   /** Reads the tx id carried by a notification tap and clears it. JS reads this on AppState→active. */
@@ -143,6 +144,12 @@ export const paisaAndroid = {
     native ? native.showTransactionTracked(event) : false,
   cancelTransactionTracked: async (transactionId: string): Promise<void> => {
     if (native) await native.cancelTransactionTracked(transactionId);
+  },
+  cancelCaptureAlerts: async (): Promise<void> => {
+    if (native) await native.cancelCaptureAlerts();
+  },
+  requestNotificationPermission: async (): Promise<void> => {
+    if (native) await requestNotificationPermission();
   },
   canNotifyUser: async (): Promise<boolean> => (native ? native.canNotifyUser() : false),
   consumePendingTransaction: async (): Promise<string | null> =>

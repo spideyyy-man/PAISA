@@ -122,7 +122,8 @@ export function ingestionUseCases(ctx: VaultContext) {
     const known = cats.find((c) => (memory ? c.id === memory.categoryId : c.name === guess));
     const category = known ?? cats.find((c) => c.name === (incoming ? 'Uncategorised income' : 'Uncategorised'));
     if (!category) return null;
-    return { type, categoryId: category.id, needsReview: !known };
+    // Filed so reports count it at once, and left in Pending until the user ticks it.
+    return { type, categoryId: category.id, needsReview: true };
   }
 
   /** A UPI reference seen leaving one of the user's accounts and arriving in another is one transfer. */

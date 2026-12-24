@@ -158,6 +158,11 @@ class PaisaAndroidModule : Module() {
       TransactionNotifier.cancel(ctx, transactionId)
     }
 
+    AsyncFunction("cancelCaptureAlerts") {
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      CaptureAlert.cancelAll(ctx)
+    }
+
     AsyncFunction("canNotifyUser") {
       val ctx = appContext.reactContext ?: return@AsyncFunction false
       NotificationManagerCompat.from(ctx).areNotificationsEnabled()

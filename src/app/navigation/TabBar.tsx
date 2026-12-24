@@ -7,9 +7,12 @@ import Animated from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BottomSheet, colors, Icon, size, space, type, useRotation, type IconName } from '../../design-system';
 import type { AppStackParams } from './routes';
+import { useServices } from '../state/session';
+import { useQuery } from '../useQuery';
 
 const TABS: Record<string, { label: string; icon: IconName }> = {
   Home: { label: 'Home', icon: 'home' },
+  Pending: { label: 'Pending', icon: 'circle-check' },
   Transactions: { label: 'Transactions', icon: 'list-checks' },
   Accounts: { label: 'Accounts', icon: 'wallet' },
   Analytics: { label: 'Analytics', icon: 'chart-pie' },
@@ -21,22 +24,34 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
   const root = useNavigation<NativeStackNavigationProp<AppStackParams>>();
   const [quick, setQuick] = useState(false);
   const plus = useRotation(quick, 45);
-  const items = state.routes.map((route, index) => {
-    const focused = state.index === index;
+  const services = useServices();
+  const { state: waiting } = useQuery(async () => (await services.pending.list()).length, ['transactions', 'accounts', 'settings']);
+  const count = waiting.status === 'ready' ? waiting.data : 0;
+  // Accounts keeps its tab route (Home opens it) but gives up its button so Pending fits.
+  const items = state.routes.filter((r) => r.name !== 'Accounts').map((route) => {
+    const focused = state.routes[state.index]?.key === route.key;
     const meta = TABS[route.name]!;
+    const badge = route.name === 'Pending' ? count : 0;
     return (
       <Pressable
         key={route.key}
         accessibilityRole="tab"
         accessibilityState={{ selected: focused }}
-        accessibilityLabel={meta.label}
+        accessibilityLabel={badge ? `${meta.label}, ${badge} waiting` : meta.label}
         onPress={() => {
           const event = navigation.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
           if (!focused && !event.defaultPrevented) navigation.navigate(route.name);
         }}
         style={styles.item}
       >
-        <Icon name={meta.icon} color={focused ? colors.lime : colors.grey} />
+        <View>
+          <Icon name={meta.icon} color={focused ? colors.lime : colors.grey} />
+          {badge ? (
+            <View style={styles.badge}>
+              <Text style={[type.badge, { color: colors.onLime }]}>{badge > 99 ? '99+' : badge}</Text>
+            </View>
+          ) : null}
+        </View>
         <Text style={[type.nav, focused && { color: colors.lime }]} numberOfLines={1}>
           {meta.label}
         </Text>
@@ -83,5 +98,6 @@ const styles = StyleSheet.create({
   bar: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', backgroundColor: colors.bg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider },
   item: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 4, minHeight: size.touch },
   add: { width: size.addButton, height: size.addButton, borderRadius: size.addButton / 2, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center', marginTop: -space.md },
+  badge: { position: 'absolute', top: -6, left: 14, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
   quick: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 56 },
 });

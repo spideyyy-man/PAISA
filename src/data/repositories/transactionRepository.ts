@@ -123,6 +123,7 @@ export class SqlTransactionRepository implements TransactionRepository {
       where.push('t.occurred_local_date BETWEEN ? AND ?');
       p.push(q.range.start, q.range.end);
     }
+    if (q.needsReview) where.push('t.needs_review = 1');
     if (q.types?.length) {
       where.push(`t.type IN (${placeholders(q.types.length)})`);
       p.push(...q.types);

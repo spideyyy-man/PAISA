@@ -33,6 +33,7 @@ export type OnboardingParams = {
 
 export type TabParams = {
   Home: undefined;
+  Pending: undefined;
   Transactions: { filters?: TransactionFilterParams; nonce?: number } | undefined;
   Accounts: undefined;
   Analytics: undefined;
@@ -44,7 +45,6 @@ export type AppStackParams = {
   AddTransaction: { type?: 'expense' | 'income' | 'transfer' | 'refund'; accountId?: string; refundOfId?: string } | undefined;
   EditTransaction: { id: string };
   TransactionDetails: { id: string };
-  ClassifyQueue: undefined;
   AccountDetails: { id: string };
   AccountForm: { id?: string } | undefined;
   Notifications: undefined;

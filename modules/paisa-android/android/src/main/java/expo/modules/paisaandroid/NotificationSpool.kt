@@ -53,8 +53,6 @@ class NotificationSpoolStore(
     private const val FRAME_VERSION: Int = 1
     private const val GCM_IV_BYTES = 12
     private const val GCM_TAG_BITS = 128
-    private const val MAX_TITLE_CHARS = 512
-    private const val MAX_BODY_CHARS = 4096
 
     /** Per-profile spool file; the name is a hash so the profile id is not written in clear. */
     fun spoolFileName(ownerUserId: String): String {
@@ -286,8 +284,8 @@ class NotificationSpoolStore(
   }
 
   fun append(packageName: String, title: String?, body: String, postedAt: Long): Boolean {
-    val safeTitle = title?.trim()?.take(MAX_TITLE_CHARS)?.takeIf { it.isNotEmpty() }
-    val safeBody = body.trim().take(MAX_BODY_CHARS)
+    val safeTitle = NotificationSpool.cleanTitle(title)
+    val safeBody = NotificationSpool.cleanBody(body)
     if (safeBody.isEmpty()) return false
     if (!NotificationSpool.shouldCapture(packageName, safeTitle, safeBody)) return false
 
@@ -494,8 +492,18 @@ object NotificationSpool {
     storeFor(context).setOwnerUserId(userId)
   }
 
-  fun append(context: Context, packageName: String, title: String?, body: String, postedAt: Long): Boolean =
-    storeFor(context).append(packageName, title, body, postedAt)
+  /** Queues the event and, when it is new, tells the user at once. */
+  fun append(context: Context, packageName: String, title: String?, body: String, postedAt: Long): Boolean {
+    val added = storeFor(context).append(packageName, title, body, postedAt)
+    if (added) {
+      val id = computeEventId(packageName, postedAt, cleanTitle(title), cleanBody(body))
+      CaptureAlert.show(context, packageName, cleanTitle(title), cleanBody(body), id)
+    }
+    return added
+  }
+
+  internal fun cleanTitle(title: String?): String? = title?.trim()?.take(512)?.takeIf { it.isNotEmpty() }
+  internal fun cleanBody(body: String): String = body.trim().take(4096)
 
   fun readAll(context: Context, userId: String): List<Map<String, Any?>> =
     storeFor(context).readAll(userId)

@@ -84,6 +84,8 @@ object TransactionNotifier {
       ensureChannel(context)
       val txId = (event["transactionId"] as? String)?.trim().orEmpty()
       if (txId.isEmpty()) return false
+      // CaptureAlert already announced these the moment they arrived.
+      if (event["source"] == "sms" || event["source"] == "notification") return false
 
       // Tapping brings Paisa forward; the id travels in the launch intent.
       val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)

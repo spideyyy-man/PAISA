@@ -1,21 +1,26 @@
 const { withAndroidManifest, withMainActivity, AndroidConfig } = require('expo/config-plugins');
 
-const MIME_TYPES = ['text/plain', 'image/*'];
+// Payment apps share receipts as text, one or several screenshots, or a PDF.
+const SHARES = [
+  ['SEND', 'text/*'],
+  ['SEND', 'image/*'],
+  ['SEND', 'application/pdf'],
+  ['SEND_MULTIPLE', 'image/*'],
+];
 
 /** Share-to-Paisa: SEND intent filters plus MainActivity forwarding, so a regenerated android/ keeps the feature. */
 module.exports = function withShareIntent(config) {
   config = withAndroidManifest(config, (mod) => {
     const activity = AndroidConfig.Manifest.getMainActivityOrThrow(mod.modResults);
     const filters = (activity['intent-filter'] ??= []);
-    for (const mimeType of MIME_TYPES) {
+    for (const [action, mimeType] of SHARES) {
+      const name = `android.intent.action.${action}`;
       const present = filters.some(
-        (f) =>
-          f.action?.some((a) => a.$['android:name'] === 'android.intent.action.SEND') &&
-          f.data?.some((d) => d.$['android:mimeType'] === mimeType),
+        (f) => f.action?.some((a) => a.$['android:name'] === name) && f.data?.some((d) => d.$['android:mimeType'] === mimeType),
       );
       if (present) continue;
       filters.push({
-        action: [{ $: { 'android:name': 'android.intent.action.SEND' } }],
+        action: [{ $: { 'android:name': name } }],
         category: [{ $: { 'android:name': 'android.intent.category.DEFAULT' } }],
         data: [{ $: { 'android:mimeType': mimeType } }],
       });

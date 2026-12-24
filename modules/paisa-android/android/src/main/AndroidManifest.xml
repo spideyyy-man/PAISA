@@ -14,6 +14,10 @@
     </service>
 
     <receiver
+      android:name=".CaptureActionReceiver"
+      android:exported="false" />
+
+    <receiver
       android:name=".ReconcileBootReceiver"
       android:enabled="true"
       android:exported="true">

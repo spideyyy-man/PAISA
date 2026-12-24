@@ -32,6 +32,7 @@ export function HomeScreen({ navigation }: Props) {
     async () => ({
       d: await unwrap(services.summaries.dashboard()),
       n: await services.notifications.list(),
+      waiting: (await services.pending.list()).length,
       rem: await services.reminders.inAppReminder(),
       budgets: await services.budgets.currentMonth(),
     }),
@@ -58,12 +59,18 @@ export function HomeScreen({ navigation }: Props) {
 
   useEffect(() => {
     const syncNative = () => {
+      // Without this permission the capture pop-up is silently dropped by Android.
+      void services.catalog.collectionHealth().then((c) => {
+        if (c.some((s) => (s.source === 'sms' || s.source === 'notification') && s.enabled)) return paisaAndroid.requestNotificationPermission();
+      });
       void paisaAndroid.getPendingShare().then((s) => {
         if (s) navigation.navigate('ShareReceipt');
       });
       // A tap on a "Transaction tracked" notification leaves its tx id on the launch intent; pull it here.
       void paisaAndroid.consumePendingTransaction().then((pendingTxId) => {
-        if (pendingTxId) navigation.navigate('TransactionDetails', { id: pendingTxId });
+        // The capture pop-up carries 'pending'; other notifications carry a transaction id.
+        if (pendingTxId === 'pending') navigation.navigate('MainTabs', { screen: 'Pending' });
+        else if (pendingTxId) navigation.navigate('TransactionDetails', { id: pendingTxId });
       });
       void services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item), { userId });
       void (async () => {
@@ -78,6 +85,8 @@ export function HomeScreen({ navigation }: Props) {
     });
     return () => sub.remove();
   }, [auth, navigation, services, userId]);
+
+  const toPending = () => navigation.navigate('MainTabs', { screen: 'Pending' });
 
   const togglePrivacy = () => {
     setPrefs({ privacyMode: !privacy });
@@ -117,7 +126,6 @@ export function HomeScreen({ navigation }: Props) {
 
   const d = state.data.d;
   const m = d.metrics;
-  const reviewTotal = d.review.transactionsNeedingReview + d.review.unmatchedEvidence + d.review.openDuplicates;
   const spendTotal = (d.topCategories.reduce((s, c) => s + c.amount, 0) + d.otherCategories) as Paise;
   const csv = d.collection.find((c) => c.source === 'csv_import');
   const collectionRows = [
@@ -135,6 +143,13 @@ export function HomeScreen({ navigation }: Props) {
   return (
     <Screen background tabBarSpace onRefresh={refetch} refreshing={refreshing}>
       {header}
+      {state.data.waiting > 0 ? (
+        <Pressable accessibilityRole="button" accessibilityHint="Opens Pending" onPress={toPending} style={styles.pending}>
+          <Text style={[type.money, { color: colors.onLime }]}>{state.data.waiting}</Text>
+          <Text style={[type.cardTitle, { color: colors.onLime, flex: 1 }]}>payment{state.data.waiting === 1 ? '' : 's'} to tick or cross</Text>
+          <Icon name="arrow-right" color={colors.onLime} />
+        </Pressable>
+      ) : null}
       {!d.hasAccounts ? (
         <Card>
           <EmptyState icon="wallet" title="Add your first account" body="Paisa calculates your balances from your accounts and the transactions you record. Nothing is shown until there is real data." action="Add account" onAction={() => navigation.navigate('AccountForm')} />
@@ -217,30 +232,6 @@ export function HomeScreen({ navigation }: Props) {
             <MetricCard label="Transactions" value={m.transactionCount} onPress={() => toTransactions({ filters: { range: d.month, label: 'This month' } })} />
           </View>
 
-          {reviewTotal > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityHint="Opens the Notifications hub"
-              onPress={() => navigation.navigate('Notifications')}
-            >
-              <Banner
-                tone="warning"
-                icon="triangle-alert"
-                text={`${reviewTotal} item${reviewTotal === 1 ? '' : 's'} need${reviewTotal === 1 ? 's' : ''} your attention — tap to fix`}
-              />
-            </Pressable>
-          ) : null}
-
-          {d.review.unclassified > 0 ? (
-            <Button
-              label={`Classify ${d.review.unclassified} captured payment${d.review.unclassified === 1 ? '' : 's'}`}
-              variant="secondary"
-              icon="tag"
-              onPress={() => navigation.navigate('ClassifyQueue')}
-              accessibilityHint="Opens the classify queue — confirm what you captured today"
-            />
-          ) : null}
-
           {state.data.rem.show ? (
             <Pressable accessibilityRole="button" accessibilityHint="Opens reconciliation" onPress={() => navigation.navigate('Reconcile')}>
               <Banner
@@ -317,5 +308,6 @@ const styles = StyleSheet.create({
   track: { height: 6, borderRadius: 3, backgroundColor: colors.divider, overflow: 'hidden' },
   fill: { height: 6, backgroundColor: colors.lime },
   quick: { flexDirection: 'row', gap: space.sm },
+  pending: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.lg, borderRadius: 16, backgroundColor: colors.lime },
   health: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 32 },
 });

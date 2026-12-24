@@ -88,6 +88,7 @@ export type TransactionQuery = {
   sources?: TxSource[];
   minAmount?: Paise;
   maxAmount?: Paise;
+  needsReview?: boolean;
 };
 
 export type TxCursor = { localDate: LocalDate; occurredAt: EpochMs; id: string };

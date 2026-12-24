@@ -12,6 +12,7 @@ export const ALLOWED_SHARE_MIME_TYPES = [
   'image/jpeg',
   'image/jpg',
   'image/webp',
+  'application/pdf',
 ] as const;
 
 export type ShareValidationResult =
@@ -19,7 +20,7 @@ export type ShareValidationResult =
   | { ok: false; reason: string };
 
 export function validateSharePayload(p: {
-  kind: 'text' | 'image';
+  kind: 'text' | 'image' | 'pdf';
   mimeType: string;
   text: string | null;
   fileUri: string | null;
@@ -36,8 +37,8 @@ export function validateSharePayload(p: {
   if (p.kind === 'text' && (!p.text || !p.text.trim())) {
     return { ok: false, reason: 'The shared text is empty.' };
   }
-  if (p.kind === 'image' && !p.fileUri) {
-    return { ok: false, reason: 'Could not access the shared image.' };
+  if (p.kind !== 'text' && !p.fileUri) {
+    return { ok: false, reason: 'Could not access the shared file.' };
   }
   return { ok: true };
 }

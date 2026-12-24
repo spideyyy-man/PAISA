@@ -21,10 +21,10 @@ async function setup() {
   return { v, hdfc, sbi, sms };
 }
 
-test('a known merchant is filed with no input; an unknown one is counted but flagged', async () => {
+test('a captured payment is counted at once and waits in Pending for a tick', async () => {
   const { v, sms } = await setup();
   const known = await sms('Rs. 250.00 debited from A/c XX1111 to Swiggy. UPI Ref: 601111111111');
-  expect(known).toMatchObject({ type: 'expense', categoryId: await v.category('Food & Dining'), needsReview: false });
+  expect(known).toMatchObject({ type: 'expense', categoryId: await v.category('Food & Dining'), needsReview: true });
   const unknown = await sms('Rs. 90.00 debited from A/c XX1111 to Sharma Stores. UPI Ref: 602222222222', '11:00');
   expect(unknown).toMatchObject({ type: 'expense', categoryId: await v.category('Uncategorised'), needsReview: true });
   const totals = await v.summaries.periodSummary(weekRange(asLocalDate('2026-11-20')));
@@ -38,7 +38,7 @@ test('correcting an unknown merchant once teaches the next payment', async () =>
   const fixed = await v.ingestion.classifyTransaction({ transactionId: first.id, targetType: 'expense', categoryId: groceries });
   expect(fixed.ok).toBe(true);
   const next = await sms('Rs. 120.00 debited from A/c XX1111 to Sharma Stores. UPI Ref: 603333333333', '12:00');
-  expect(next).toMatchObject({ categoryId: groceries, needsReview: false });
+  expect(next).toMatchObject({ categoryId: groceries, needsReview: true });
 });
 
 test('the same UPI reference leaving one account and reaching another becomes one transfer', async () => {
