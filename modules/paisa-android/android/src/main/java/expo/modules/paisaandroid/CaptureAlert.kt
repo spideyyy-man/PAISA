@@ -27,6 +27,13 @@ object CaptureAlert {
   private val AMOUNT = Regex("(?:₹|\\brs\\.?|\\binr)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE)
   private val DEBIT = Regex("\\b(debited|paid|sent|spent|withdrawn)\\b", RegexOption.IGNORE_CASE)
   private val CREDIT = Regex("\\b(credited|received|refunded|deposited|paid you|sent you)\\b", RegexOption.IGNORE_CASE)
+  // SBI names no currency: "debited by 500.0".
+  private val BARE_AMOUNT = Regex("\\b(?:debited|credited)\\s+(?:by|for|with)\\s+([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE)
+  // A balance or limit quoted before the payment is not the payment.
+  private val BALANCE = Regex("\\b(?:bal(?:ance)?|limit|lmt)\\b\\s*(?:is\\s*)?[:=-]*\\s*(?:₹|rs\\.?|inr)?\\s*[0-9][0-9,.]*", RegexOption.IGNORE_CASE)
+  private val SENTENCE = Regex("[\n!?;]+|(?<!\\brs)\\.\\s+", RegexOption.IGNORE_CASE)
+  private val PROMO = Regex("\\b(?:cashback|voucher|offer|coupon|win|discount)\\b", RegexOption.IGNORE_CASE)
+  private val POSTED = Regex("\\b(?:debited|credited|a/c|acct|upi|ref)\\b", RegexOption.IGNORE_CASE)
   private val NOT_YET = Regex(
     "\\b(will\\s+be|shall\\s+be|requested|requesting|request\\s+(?:of|for)|due|failed|declined)\\b",
     RegexOption.IGNORE_CASE,
@@ -34,9 +41,11 @@ object CaptureAlert {
 
   /** Null when the message does not clearly say money moved; such messages stay queued without a pop-up. */
   fun read(title: String?, body: String): Seen? {
-    val text = "${title ?: ""} $body"
-    if (NOT_YET.containsMatchIn(text)) return null
-    val amount = AMOUNT.find(text)?.groupValues?.get(1) ?: return null
+    val all = "${title ?: ""}\n$body"
+    if (PROMO.containsMatchIn(all) && !POSTED.containsMatchIn(all)) return null
+    // Judged sentence by sentence, so a "your card will be blocked" footer cannot silence a real debit.
+    val text = all.split(SENTENCE).filterNot { NOT_YET.containsMatchIn(it) }.joinToString(". ").replace(BALANCE, " ")
+    val amount = (AMOUNT.find(text) ?: BARE_AMOUNT.find(text))?.groupValues?.get(1) ?: return null
     val toYou = Regex("\\b(paid|sent) you\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
     val debit = !toYou && DEBIT.containsMatchIn(text)
     if (!debit && !CREDIT.containsMatchIn(text)) return null

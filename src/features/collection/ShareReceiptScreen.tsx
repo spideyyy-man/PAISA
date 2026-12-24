@@ -11,7 +11,7 @@ import {
   Card,
   colors,
   DateField,
-  ErrorState,
+  Dialog,
   Screen,
   ScreenHeader,
   SelectField,
@@ -39,7 +39,12 @@ type Outcome =
  * One tap where possible. After we save a transaction the native `TransactionNotifier` posts the
  * local "Paisa — Transaction tracked" chime, so the user does not need to revisit a Review Centre.
  */
-export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
+export function ShareReceiptScreen(props: AppScreen<'ShareReceipt'>) {
+  // A second share while this screen is open starts again from a clean form.
+  return <ShareReceipt key={props.route.params?.receivedAt ?? 0} {...props} />;
+}
+
+function ShareReceipt({ navigation }: AppScreen<'ShareReceipt'>) {
   const services = useServices();
   const today = services.summaries.today();
   const { state: accState } = useQuery(
@@ -71,6 +76,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   const [accountHint, setAccountHint] = useState<string | null>(null);
   const [appName, setAppName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   /** Confirmed outcome once we've ingested. Used by the "Done" footer to route the user onwards. */
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
@@ -142,6 +148,8 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
   }, [services]);
 
   const accounts = accState.status === 'ready' ? accState.data.accounts : [];
+  // With a single account there is nothing to ask; an explicit "Unassigned" ('') still wins.
+  const chosenAccountId = accountId ?? (accounts.length === 1 ? accounts[0]!.id : null);
   const isNonCompleted = parsedStatus === 'pending' || parsedStatus === 'failed' || parsedStatus === 'reversed';
 
   /**
@@ -173,7 +181,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         source: 'share_intent',
         rawText: rawText || `${direction === 'debit' ? 'Paid' : 'Received'} ${formatPaise(amt.value)} ${merchant} ${reference}`.trim(),
         localDate: receiptDate,
-        accountId: accountId || null,
+        accountId: chosenAccountId || null,
         paymentAppName: appName,
         structured: {
           accountHintLast4: accountHint,
@@ -194,9 +202,12 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         case 'created_unclassified': {
           let classifyError: string | null = null;
           // A receipt that says it has not gone through must not be ticked as completed.
-          if (!categoryId && saveStatus !== 'completed') classifyError = null;
-          else if (!categoryId) await services.pending.record({ id: out.transactionId, kind: 'tx' }, { amount: amt.value, accountId: out.accountId, targetType: direction === 'credit' ? 'income' : 'expense', categoryId: null, counterpartyAccountId: null });
-          else {
+          if (!categoryId) {
+            if (saveStatus === 'completed') {
+              const kept = await services.pending.record({ id: out.transactionId, kind: 'tx' }, { amount: amt.value, accountId: out.accountId, targetType: direction === 'credit' ? 'income' : 'expense', categoryId: null, counterpartyAccountId: null });
+              if (!kept.ok) classifyError = kept.error.message;
+            }
+          } else {
             const c = await services.ingestion.classifyTransaction({ transactionId: out.transactionId, targetType: direction === 'credit' ? 'income' : 'expense', categoryId });
             if (!c.ok) classifyError = c.error.message;
           }
@@ -204,6 +215,8 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
           break;
         }
         case 'matched_existing':
+          // Refused when it is already classified, which is fine: nothing was asked to change then.
+          if (categoryId) await services.ingestion.classifyTransaction({ transactionId: out.transactionId, targetType: direction === 'credit' ? 'income' : 'expense', categoryId });
           next = { kind: 'linked_existing', transactionId: out.transactionId, statusUpdated: out.statusUpdated };
           break;
         case 'duplicate_ignored':
@@ -222,6 +235,8 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
       }
       await paisaAndroid.clearPendingShare().catch(() => undefined);
       setOutcome(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not save this receipt.');
     } finally {
       saving.current = false;
       setBusy(false);
@@ -243,7 +258,9 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
             title: outcome.classifyError ? 'Saved, but not classified' : 'Receipt saved',
             body: outcome.classifyError
               ? `Saved to ${outcome.accountName ?? 'your account'}, but the category was not applied: ${outcome.classifyError} It is waiting in Pending.`
-              : `Saved to ${outcome.accountName ?? 'your account'}. You will see it in Transactions.`,
+              : categoryId
+                ? `Saved to ${outcome.accountName ?? 'your account'}. You will see it in Transactions.`
+                : `Saved to ${outcome.accountName ?? 'your account'}. Add its category in Pending.`,
             action: { label: 'Open transaction', onPress: () => navigation.replace('TransactionDetails', { id: outcome.transactionId }) },
           };
         case 'linked_existing':
@@ -257,7 +274,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         case 'saved_needs_account':
           return {
             title: 'Saved — needs an account',
-            body: 'Saved, but no account matched, so it is not in any balance yet. Pick the account in Pending.',
+            body: 'Saved, but no account matched, so it is not in any balance yet. Pick the account and category in Pending.',
             action: { label: 'Open Pending', onPress: toPending },
           };
         case 'saved_possible_duplicate':
@@ -321,7 +338,8 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
     return (
       <Screen>
         <ScreenHeader title="Shared receipt" onBack={navigation.goBack} />
-        <ErrorState message={error} onRetry={() => void handleDiscard()} />
+        <Banner tone="danger" text={error} />
+        <Button label="Close" variant="secondary" onPress={() => void handleDiscard()} />
       </Screen>
     );
   }
@@ -339,23 +357,26 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
           tone: 'warning',
           icon: 'triangle-alert',
           text: ambiguousAmount
-            ? `Multiple amounts or uncertain text detected (${confidence}% confidence). Enter the amount that was paid, and check the date and direction.`
+            ? 'More than one amount on this receipt. Enter the one you paid, then check the date and direction.'
             : !direction
               ? 'Could not tell whether money went out or came in. Choose the direction before approving.'
-              : `Multiple amounts or uncertain text detected (${confidence}% confidence). Check the amount, date, and direction.`,
+              : 'Some of this receipt was hard to read. Check the amount, date and direction.',
         }
       : {
           tone: 'info',
           icon: 'info',
-          text: `Extracted with ${confidence}% confidence. Check the details below, then approve.`,
+          text: 'Check the details, then approve.',
         };
 
   return (
     <Screen
       footer={
-        <View style={{ flexDirection: 'row', gap: space.md }}>
-          <Button label="Discard" icon="x" variant="secondary" onPress={() => void handleDiscard()} disabled={busy} style={{ flex: 1 }} />
-          <Button label="Approve" icon="check" onPress={() => void handleSave()} loading={busy} style={{ flex: 1 }} />
+        <View style={{ gap: space.sm }}>
+          {error ? <Banner tone="danger" text={error} /> : null}
+          <View style={{ flexDirection: 'row', gap: space.md }}>
+            <Button label="Discard" icon="x" variant="secondary" onPress={() => setConfirmDiscard(true)} disabled={busy} style={{ flex: 1 }} />
+            <Button label="Approve" icon="check" onPress={() => void handleSave()} loading={busy} style={{ flex: 1 }} />
+          </View>
         </View>
       }
     >
@@ -379,7 +400,7 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
         <TextField label="UTR / Reference (optional)" value={reference} onChangeText={setReference} maxLength={64} />
         <SelectField
           label="Account"
-          value={accountId}
+          value={chosenAccountId}
           onChange={setAccountId}
           options={[
             { value: '', label: 'Unassigned for now' },
@@ -396,7 +417,15 @@ export function ShareReceiptScreen({ navigation }: AppScreen<'ShareReceipt'>) {
           ]}
         />
       </Card>
-      {error ? <Banner tone="danger" text={error} /> : null}
+      <Dialog
+        visible={confirmDiscard}
+        destructive
+        title="Discard this receipt?"
+        body="Nothing will be recorded from it."
+        confirmLabel="Yes, discard"
+        onCancel={() => setConfirmDiscard(false)}
+        onConfirm={() => void handleDiscard()}
+      />
     </Screen>
   );
 }

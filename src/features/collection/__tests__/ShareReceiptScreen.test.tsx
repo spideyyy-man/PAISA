@@ -90,7 +90,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
 
-    expect(await screen.findByText(/Check the details below, then approve\./)).toBeTruthy();
+    expect(await screen.findByText(/Check the details, then approve\./)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Receipt date: 15 Nov 2026. Change' })).toBeTruthy();
 
     // Enforce input maxLengths
@@ -132,7 +132,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
 
     const u = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={{ key: 'ShareReceipt', name: 'ShareReceipt' } as never} />);
 
-    expect(await screen.findByText(/Multiple amounts or uncertain text detected/)).toBeTruthy();
+    expect(await screen.findByText(/More than one amount on this receipt/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Receipt date: 20 Nov 2026. Change' })).toBeTruthy();
 
     // Zero / invalid amount shows danger validation banner without calling ingestObservation
@@ -166,7 +166,7 @@ describe('ShareReceiptScreen (PARS-03 & 01-UI-SPEC)', () => {
     const second = await renderUi(<ShareReceiptScreen navigation={nav.nav} route={route} />);
     await fireEvent.press(await screen.findByRole('button', { name: 'Approve' }));
     expect(await screen.findByText('Saved — needs an account')).toBeTruthy();
-    expect(await screen.findByText(/Pick the account in Pending\./)).toBeTruthy();
+    expect(await screen.findByText(/Pick the account and category in Pending\./)).toBeTruthy();
     await second.unmount();
   });
 

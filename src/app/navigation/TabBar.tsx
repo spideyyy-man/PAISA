@@ -52,7 +52,7 @@ export function TabBar({ state, navigation }: BottomTabBarProps) {
             </View>
           ) : null}
         </View>
-        <Text style={[type.nav, focused && { color: colors.lime }]} numberOfLines={1}>
+        <Text style={[type.nav, focused && { color: colors.lime }]} numberOfLines={1} maxFontSizeMultiplier={1.15}>
           {meta.label}
         </Text>
       </Pressable>

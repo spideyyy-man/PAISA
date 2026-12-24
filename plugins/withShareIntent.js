@@ -37,7 +37,7 @@ module.exports = function withShareIntent(config) {
         .replace(/^package .*$/m, (line) => `${line}\n\nimport android.content.Intent\nimport expo.modules.paisaandroid.ShareIntentStore`)
         .replace(
           onCreate,
-          (line) => `${line}\n    ShareIntentStore.handleIntent(applicationContext, intent)\n  }\n\n  override fun onNewIntent(intent: Intent) {\n    super.onNewIntent(intent)\n    setIntent(intent)\n    ShareIntentStore.handleIntent(applicationContext, intent)`,
+          (line) => `${line}\n    // A restored activity redelivers its old intent; that share was already handled.\n    if (savedInstanceState == null) ShareIntentStore.handleIntent(applicationContext, intent)\n  }\n\n  override fun onNewIntent(intent: Intent) {\n    super.onNewIntent(intent)\n    setIntent(intent)\n    ShareIntentStore.handleIntent(applicationContext, intent)`,
         );
       // The template may already import Intent.
       src = src.replace(/(import android\.content\.Intent\n)([\s\S]*?)import android\.content\.Intent\n/, '$1$2');

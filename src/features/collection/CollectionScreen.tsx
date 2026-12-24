@@ -69,7 +69,11 @@ export function CollectionScreen() {
     const res = await services.catalog.setCollectionEnabled(source, enabled);
     if (!res.ok) {
       setError(res.error.message);
-    } else if (source === 'notification' && enabled && !(await paisaAndroid.isNotificationAccessEnabled())) {
+    } else if (enabled && (source === 'sms' || source === 'notification')) {
+      // The pop-up for a caught payment is dropped by Android without this.
+      await paisaAndroid.requestNotificationPermission();
+    }
+    if (res.ok && source === 'notification' && enabled && !(await paisaAndroid.isNotificationAccessEnabled())) {
       // Android only lets the user grant notification access on its own settings page; take them straight there.
       await paisaAndroid.openNotificationAccessSettings();
     }
@@ -150,7 +154,7 @@ export function CollectionScreen() {
           );
         })
       )}
-      <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence is kept and listed as Unassigned at the top of Transactions. It does not count in any balance until you pick an account." />
+      <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence is kept and waits in Pending. It does not count in any balance until you pick an account." />
     </Screen>
   );
 }

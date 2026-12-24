@@ -431,7 +431,7 @@ object NotificationSpool {
   private val SMS_HEADER_REGEX = Regex("^(?:[A-Z]{2}-)?([A-Z]{6})(?:-([STGP]))?$")
 
   // shortcut: token match on the 6-letter header (banks in bankRegistry.ts); may miss a bank's unusual header, extend from real SMS seen on test phones.
-  private val BANK_HEADER_TOKENS = listOf("SBI", "HDFC", "ICICI", "AXIS", "KOTAK", "IDFC", "INDUS", "BOB", "PNB", "CANBNK", "FEDBNK", "YESB")
+  private val BANK_HEADER_TOKENS = listOf("SBI", "HDFC", "ICICI", "AXIS", "KOTAK", "IDFC", "INDUS", "BOB", "PNB", "CANBNK", "FEDBNK", "YESB", "UNION", "INDBNK", "IOB", "BOI", "CBI", "CENTBK", "IDBI", "AUBANK", "RBL")
 
   /** Decided from the sender alone, so a personal SMS is discarded without its text being read. */
   fun isBankSmsSender(sender: String): Boolean {

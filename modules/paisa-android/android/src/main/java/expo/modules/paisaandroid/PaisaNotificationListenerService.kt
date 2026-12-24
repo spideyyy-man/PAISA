@@ -22,7 +22,8 @@ class PaisaNotificationListenerService : NotificationListenerService() {
 
     if (!NotificationSpool.shouldCapture(pkg, title, body)) return
 
-    NotificationSpool.append(applicationContext, pkg, title, body, sbn.postTime)
+    // `when` stays the same when an app re-posts one notification, so it is not counted twice.
+    NotificationSpool.append(applicationContext, pkg, title, body, notification.`when`.takeIf { it > 0 } ?: sbn.postTime)
   }
 
   override fun onListenerDisconnected() {

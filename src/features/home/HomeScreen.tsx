@@ -2,7 +2,7 @@ import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
 import type { CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useEffect, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { paisaAndroid } from '../../../modules/paisa-android';
 import { formatMonth } from '../../domain/dates/localDate';
 import { formatPaise, type Paise } from '../../domain/money/paise';
@@ -13,6 +13,7 @@ import {
 import { nextNonce, type AppStackParams, type TabParams } from '../../app/navigation/routes';
 import { usePreferences } from '../../app/state/preferences';
 import { useServices, useSession } from '../../app/state/session';
+import { currentSessionEpoch } from '../../app/sessionController';
 import { unwrap, useQuery } from '../../app/useQuery';
 import { reconciliationLabel } from '../accounts/reconciliationLabel';
 import { CoinLoader } from './CoinLoader';
@@ -41,16 +42,17 @@ export function HomeScreen({ navigation }: Props) {
 
   // Android side of capture status (build support + access granted); the user's opt-in and the last real
   // capture come from collection_health. Re-probed with the data so a revoked permission shows up.
-  const [capture, setCapture] = useState<{ sms: boolean; notification: boolean; backlogProblem: boolean } | null>(null);
+  const [capture, setCapture] = useState<{ sms: boolean; notification: boolean; backlogProblem: boolean; blocked: boolean } | null>(null);
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [sms, notif, spool] = await Promise.all([
+      const [sms, notif, spool, canNotify] = await Promise.all([
         paisaAndroid.isSmsCaptureAvailable(),
         paisaAndroid.isNotificationCaptureAvailable().then((a) => (a ? paisaAndroid.isNotificationAccessEnabled() : false)),
         paisaAndroid.getNotificationSpoolHealth(userId).catch(() => null),
+        paisaAndroid.isAvailable() ? paisaAndroid.canNotifyUser() : true,
       ]);
-      if (!cancelled) setCapture({ sms, notification: notif, backlogProblem: Boolean(spool && (spool.quarantined > 0 || spool.overflowDropped > 0)) });
+      if (!cancelled) setCapture({ sms, notification: notif, backlogProblem: Boolean(spool && (spool.quarantined > 0 || spool.overflowDropped > 0)), blocked: !canNotify });
     })().catch(() => undefined);
     return () => {
       cancelled = true;
@@ -58,18 +60,24 @@ export function HomeScreen({ navigation }: Props) {
   }, [userId, state]);
 
   useEffect(() => {
+    const epoch = currentSessionEpoch();
     const syncNative = () => {
+      // Auto-lock fires on the same 'active' event: leave the share and the tap for after unlock.
+      if (currentSessionEpoch() !== epoch) return;
       // Without this permission the capture pop-up is silently dropped by Android.
       void services.catalog.collectionHealth().then((c) => {
         if (c.some((s) => (s.source === 'sms' || s.source === 'notification') && s.enabled)) return paisaAndroid.requestNotificationPermission();
       });
       void paisaAndroid.getPendingShare().then((s) => {
-        if (s) navigation.navigate('ShareReceipt');
+        if (s) navigation.navigate('ShareReceipt', { receivedAt: s.receivedAt });
       });
       // A tap on a "Transaction tracked" notification leaves its tx id on the launch intent; pull it here.
       void paisaAndroid.consumePendingTransaction().then((pendingTxId) => {
         // The capture pop-up carries 'pending'; other notifications carry a transaction id.
-        if (pendingTxId === 'pending') navigation.navigate('MainTabs', { screen: 'Pending' });
+        if (pendingTxId === 'pending') {
+          void paisaAndroid.cancelCaptureAlerts();
+          navigation.navigate('MainTabs', { screen: 'Pending' });
+        }
         else if (pendingTxId) navigation.navigate('TransactionDetails', { id: pendingTxId });
       });
       void services.reminders.drainNativeNotifications((item) => services.ingestion.ingestObservation(item), { userId });
@@ -143,6 +151,11 @@ export function HomeScreen({ navigation }: Props) {
   return (
     <Screen background tabBarSpace onRefresh={refetch} refreshing={refreshing}>
       {header}
+      {capture?.blocked && (capture.sms || capture.notification) ? (
+        <Pressable accessibilityRole="button" onPress={() => void Linking.openSettings()}>
+          <Banner tone="warning" icon="triangle-alert" text="Notifications are off, so you won't see payments as they are caught. Tap to turn them on." />
+        </Pressable>
+      ) : null}
       {state.data.waiting > 0 ? (
         <Pressable accessibilityRole="button" accessibilityHint="Opens Pending" onPress={toPending} style={styles.pending}>
           <Text style={[type.money, { color: colors.onLime }]}>{state.data.waiting}</Text>

@@ -65,7 +65,7 @@ export type AppStackParams = {
   PaymentSources: undefined;
   Collection: undefined;
   CollectionHealth: undefined;
-  ShareReceipt: undefined;
+  ShareReceipt: { receivedAt: number } | undefined;
   Preferences: undefined;
   About: undefined;
 };
