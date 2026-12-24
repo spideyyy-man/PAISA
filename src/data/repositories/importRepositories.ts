@@ -143,6 +143,14 @@ export class SqlImportRepository implements ImportRepository {
     return rows.map(toEvidence);
   }
 
+  async ignoredEvidence(p: { amount: Paise; localDate: LocalDate }) {
+    const rows = await this.db.all<EvRow>(
+      `SELECT * FROM transaction_evidence WHERE state = 'ignored' AND parsed_amount_paise = ? AND parsed_local_date = ? LIMIT 30`,
+      [p.amount, p.localDate],
+    );
+    return rows.map(toEvidence);
+  }
+
   async setEvidenceState(id: string, p: { state: Evidence['state']; transactionId: string | null; linkMethod: Evidence['linkMethod'] }, now: number) {
     const resolved = p.state === 'linked' || p.state === 'created_transaction' || p.state === 'ignored';
     await this.db.run('UPDATE transaction_evidence SET state = ?, transaction_id = ?, link_method = ?, resolved_at = ?, updated_at = ? WHERE id = ?', [

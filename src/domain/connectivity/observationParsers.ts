@@ -99,7 +99,11 @@ function extractAmount(text: string): Paise | null {
   }
 
   candidates.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.order - b.order));
-  return candidates[0]?.paise ?? null;
+  if (candidates[0]) return candidates[0].paise;
+  // SBI UPI alerts name no currency: "A/C X1234 debited by 500.0 on date ...".
+  const bare = /\b(?:debited|credited)\s+(?:by|for|with)\s+([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?![0-9A-Za-z]|\.[0-9])/i.exec(masked);
+  const parsed = bare?.[1] ? parsePaise(bare[1]) : null;
+  return parsed?.ok && parsed.value > 0 ? parsed.value : null;
 }
 
 /** "Rahul paid you ₹500" / "sent ₹500 to you": money coming in, despite the outgoing verb. */
@@ -134,7 +138,7 @@ function extractStatus(text: string): TxStatus {
 function extractMerchant(text: string): string | null {
   const cleaned = stripPromoClauses(text);
   const toMatch =
-    /\b(?:paid\s+to|transferred\s+to|to|at|towards|from)\s+([A-Za-z0-9][A-Za-z0-9 &._'-]{1,120}?)(?:\s+(?:on|via|using|ref|utr|upi|bal|avl|for|with)\b|[.,;\r\n]|$)/i.exec(
+    /\b(?:paid\s+to|transferred\s+to|to|at|towards|from)\s+([A-Za-z0-9][A-Za-z0-9 &._'-]{1,120}?)(?:\s+(?:on|via|using|ref|refno|utr|upi|bal|avl|for|with)\b|[.,;\r\n]|$)/i.exec(
       cleaned,
     );
   if (toMatch?.[1]) return toMatch[1].trim().slice(0, 60);

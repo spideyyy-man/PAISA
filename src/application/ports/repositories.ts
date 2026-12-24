@@ -241,6 +241,8 @@ export interface ImportRepository {
   evidenceForTransaction(transactionId: string): Promise<Evidence[]>;
   /** Evidence awaiting a decision, with or without open candidates. */
   pendingEvidence(withCandidates: boolean, limit: number): Promise<Evidence[]>;
+  /** Messages the user crossed or ignored with this amount, around this date. */
+  ignoredEvidence(p: { amount: Paise; localDate: LocalDate }): Promise<Evidence[]>;
   setEvidenceState(id: string, p: { state: EvidenceState; transactionId: string | null; linkMethod: LinkMethod | null }, now: EpochMs): Promise<void>;
   updateEvidenceAccount(id: string, accountId: string | null, now: EpochMs): Promise<void>;
   insertCandidate(c: MatchCandidateRow, now: EpochMs): Promise<void>;

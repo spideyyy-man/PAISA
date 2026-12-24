@@ -41,6 +41,8 @@ export type PendingChoice = {
 
 export type PendingUndo = { transactionId: string | null; evidence: Evidence[] };
 
+type Seen = { amount: Paise; direction: 'debit' | 'credit'; localDate: LocalDate; reference: string | null };
+
 const CAPTURED: Evidence['source'][] = ['sms', 'notification', 'share_intent'];
 const needsCategory = (t: MerchantTargetType) => t === 'expense' || t === 'income' || t === 'refund';
 
@@ -60,10 +62,25 @@ export function pendingUseCases(ctx: VaultContext) {
     events.emit('settings');
   }
 
+  /** Same amount and direction, with the same reference or, when either lacks one, within a day. */
+  async function posted(seen: Seen) {
+    const incoming = seen.direction === 'credit';
+    const pool = (await repos.imports.matchPoolAllAccounts({ amount: seen.amount, localDate: seen.localDate })).filter(
+      (t) => (t.type === 'income' || t.type === 'unclassified_incoming' || t.type === 'refund') === incoming || t.type === 'transfer',
+    );
+    return (
+      pool.find((t) => seen.reference && t.reference === seen.reference) ??
+      pool.find((t) => !(seen.reference && t.reference) && Math.abs(daysBetween(t.localDate, seen.localDate)) <= 1) ??
+      null
+    );
+  }
+
   async function list(): Promise<PendingItem[]> {
     // shortcut: the newest 200 waiting payments; page this if anyone lets more pile up.
     const rows = (await repos.transactions.search({ needsReview: true }, null, 200)).filter((t) => canClassify(t) && t.status !== 'failed' && t.status !== 'reversed');
-    const evidence = [...(await review.unmatched()), ...(await review.duplicates())].filter((e) => CAPTURED.includes(e.source) && e.amount && e.direction);
+    const evidence = [...(await review.unmatched()), ...(await review.duplicates())].filter(
+      (e) => CAPTURED.includes(e.source) && e.amount && e.direction && e.parsedStatus !== 'failed' && e.parsedStatus !== 'reversed',
+    );
     const confirmed = await confirmedIds();
     const categories = await repos.categories.list({});
     const memory = makeMerchantMemory(repos, clock);
@@ -79,7 +96,7 @@ export function pendingUseCases(ctx: VaultContext) {
         id: e.id, kind: 'evidence', amount: e.amount!, direction: e.direction!, description: e.merchant ?? '',
         localDate: e.localDate!, occurredAt: e.occurredAt ?? e.receivedAt, tzOffsetMin: clock.tzOffsetMin(), source: e.source,
         accountId: e.accountId, categoryId: await suggest(e.merchant ?? '', incoming, null), confirmed: confirmed.has(e.id),
-        duplicate: e.candidates.length > 0,
+        duplicate: e.candidates.length > 0 || Boolean(await posted({ amount: e.amount!, direction: e.direction!, localDate: e.localDate!, reference: e.reference })),
       });
     }
     for (const t of rows) {
@@ -150,9 +167,9 @@ export function pendingUseCases(ctx: VaultContext) {
       return res.ok ? ok({ transactionId: null, evidence: [before] }) : res;
     }
     const evidence = await review.forTransaction(item.id);
-    const removed = await transactions.remove(item.id, 'Not a payment');
+    // One write: the transaction goes and its messages are ignored, or neither happens.
+    const removed = await transactions.remove(item.id, 'Not a payment', 'ignored');
     if (!removed.ok) return removed;
-    for (const e of evidence) await review.ignoreEvidence(e.id);
     return ok({ transactionId: item.id, evidence });
   }
 
@@ -168,20 +185,17 @@ export function pendingUseCases(ctx: VaultContext) {
     return ok(undefined);
   }
 
-  /** A shared receipt for a payment already in the books: same reference, or same amount and direction within a day. */
-  async function findRecorded(seen: { amount: Paise; direction: 'debit' | 'credit'; localDate: LocalDate; reference: string | null }) {
-    const pool = await repos.imports.matchPoolAllAccounts({ amount: seen.amount, localDate: seen.localDate });
-    const incoming = (t: (typeof pool)[number]) => t.type === 'income' || t.type === 'unclassified_incoming' || t.type === 'refund';
-    const match =
-      pool.find((t) => seen.reference && t.reference === seen.reference) ??
-      pool.find(
-        (t) =>
-          !(seen.reference && t.reference) &&
-          incoming(t) === (seen.direction === 'credit') &&
-          Math.abs(daysBetween(t.localDate, seen.localDate)) <= 1,
-      );
-    if (!match) return null;
-    return { id: match.id, description: match.description, localDate: match.localDate, amount: match.amount, waiting: (await list()).some((p) => p.id === match.id) };
+  /** A shared receipt for a payment already seen: in the books, or captured and still waiting for an account. */
+  async function findRecorded(seen: Seen) {
+    const match = await posted(seen);
+    const items = await list();
+    if (match) {
+      return { id: match.id, description: match.description, localDate: match.localDate, amount: match.amount, waiting: items.some((p) => p.id === match.id) };
+    }
+    const held = items.find(
+      (p) => p.kind === 'evidence' && p.amount === seen.amount && p.direction === seen.direction && Math.abs(daysBetween(p.localDate, seen.localDate)) <= 1,
+    );
+    return held ? { id: held.id, description: held.description, localDate: held.localDate, amount: held.amount, waiting: true } : null;
   }
 
   return { list, record, reject, undo, findRecorded };

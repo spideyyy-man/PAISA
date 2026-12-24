@@ -347,7 +347,7 @@ export function transactionUseCases(ctx: VaultContext) {
   }
 
   /** Soft delete. Fees go with their transfer; an expense with refunds or active reconciliation adjustment is protected; linked evidence returns to review. */
-  async function remove(txId: string, reason = 'Deleted by user'): Promise<Result<void, AppError>> {
+  async function remove(txId: string, reason = 'Deleted by user', captured: 'needs_review' | 'ignored' = 'needs_review'): Promise<Result<void, AppError>> {
     return uow.run(async (r): Promise<Result<void, AppError>> => {
       const tx = await r.transactions.findById(txId);
       if (!tx || tx.deletedAt) return err(notFound('transaction'));
@@ -358,7 +358,7 @@ export function transactionUseCases(ctx: VaultContext) {
       const now = clock.now();
       for (const t of [tx, ...(await r.transactions.children(txId))]) {
         for (const ev of await r.imports.evidenceForTransaction(t.id)) {
-          await r.imports.setEvidenceState(ev.id, { state: 'needs_review', transactionId: null, linkMethod: null }, now);
+          await r.imports.setEvidenceState(ev.id, { state: captured, transactionId: null, linkMethod: null }, now);
           await r.audit.record({
             id: ids.uuid(), entityType: 'evidence', entityId: ev.id, action: 'unlink',
             before: { transactionId: t.id, method: ev.linkMethod }, reason: 'transaction_deleted', at: now,

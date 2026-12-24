@@ -88,3 +88,35 @@ test('the screen fills in the amount and records the payment with one tick', asy
   await waitFor(async () => expect(await v.pending.list()).toHaveLength(0));
   expect(await screen.findByText('Nothing pending')).toBeTruthy();
 });
+
+test('an SBI alert with no currency symbol is captured', async () => {
+  const { v, sms } = await setup();
+  await sms('Dear UPI user A/C X1111 debited by 500.0 on date 20Nov26 trf to RAHUL Refno 436512345678');
+  expect(await v.pending.list()).toMatchObject([{ amount: 50000, direction: 'debit' }]);
+});
+
+test('a crossed payment does not come back when the payment app announces it too', async () => {
+  const { v, sms, spent } = await setup();
+  await sms('Rs. 250.00 debited from A/c XX1111 to Swiggy. UPI Ref: 601111111111');
+  const [item] = await v.pending.list();
+  await v.pending.reject(item!);
+  await v.ingestion.ingestObservation({ source: 'notification', packageName: 'com.google.android.apps.nbu.paisa.user', title: 'Payment sent', rawText: 'Paid ₹250.00 to Swiggy', occurredAt: at + 60_000 });
+  expect(await v.pending.list()).toHaveLength(0);
+  expect(await spent()).toBe(1000000);
+});
+
+test('the copy with no account is flagged once the bank SMS has posted the payment', async () => {
+  const { v, sms } = await setup();
+  await v.ingestion.ingestObservation({ source: 'notification', packageName: 'com.google.android.apps.nbu.paisa.user', title: 'Payment sent', rawText: 'Paid ₹75.00 to Cafe', occurredAt: at });
+  await sms('Rs. 75.00 debited from A/c XX1111 to Cafe. UPI Ref: 601234567890');
+  expect((await v.pending.list()).find((i) => i.kind === 'evidence')).toMatchObject({ duplicate: true });
+});
+
+test('sharing something captured but not yet posted is recognised, and failed captures are not listed', async () => {
+  const { v, sms } = await setup();
+  await sms('Rs. 120.00 debited from your account to Cafe.');
+  await sms('Payment of Rs. 80.00 to Shop from your account failed.');
+  expect(await v.pending.list()).toHaveLength(1);
+  const found = await v.pending.findRecorded({ amount: 12000 as never, direction: 'debit', localDate: '2026-11-20' as never, reference: null });
+  expect(found).toMatchObject({ waiting: true });
+});

@@ -426,6 +426,20 @@ export function ingestionUseCases(ctx: VaultContext) {
         return { kind: 'matched_existing', evidenceId, transactionId: matchedTxId, statusUpdated };
       }
 
+      // The user crossed this payment already; its other announcement must not bring it back.
+      if (input.source === 'sms' || input.source === 'notification') {
+        const crossed = (await r.imports.ignoredEvidence({ amount: parsed.amountPaise, localDate })).some(
+          (e) =>
+            e.source !== input.source &&
+            e.direction === parsed.direction &&
+            (e.reference && parsed.reference ? e.reference === parsed.reference : Math.abs((e.occurredAt ?? e.receivedAt) - occurredAt) <= 3 * 60_000),
+        );
+        if (crossed) {
+          await r.imports.insertEvidence({ ...baseEvidence, state: 'ignored' }, now);
+          return { kind: 'duplicate_ignored', evidenceId };
+        }
+      }
+
       // If no account could be identified unambiguously, wait for user confirmation
       if (!resolvedAccountId) {
         await r.imports.insertEvidence(baseEvidence, now);
