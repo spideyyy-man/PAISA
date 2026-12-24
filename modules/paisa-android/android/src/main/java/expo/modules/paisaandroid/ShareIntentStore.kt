@@ -35,7 +35,7 @@ object ShareIntentStore {
       if (intent.action == Intent.ACTION_SEND_MULTIPLE) intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.firstOrNull()
       else intent.getParcelableExtra(Intent.EXTRA_STREAM)
     val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
-    val mime = uri?.let { context.contentResolver.getType(it) } ?: type
+    val mime = uri?.let { context.contentResolver.getType(it)?.takeIf { t -> known(t) } ?: sniff(context, it) } ?: type
     val kind = when {
       uri == null -> "text"
       mime.startsWith("image/") -> "image"
@@ -57,6 +57,23 @@ object ShareIntentStore {
     }
     val copied = copyToPrivate(context, uri) ?: return
     save(context, mime, kind, null, copied, copied.length())
+  }
+
+  private fun known(type: String) = type.startsWith("image/") || type == "application/pdf"
+
+  /** Some apps label a receipt as a generic file; its first bytes say what it is. */
+  private fun sniff(context: Context, uri: Uri): String? = try {
+    val head = ByteArray(4)
+    context.contentResolver.openInputStream(uri)?.use { it.read(head) }
+    when {
+      head.decodeToString() == "%PDF" -> "application/pdf"
+      head[0] == 0xFF.toByte() && head[1] == 0xD8.toByte() -> "image/jpeg"
+      head[0] == 0x89.toByte() && head[1] == 'P'.code.toByte() -> "image/png"
+      head.decodeToString() == "RIFF" -> "image/webp"
+      else -> null
+    }
+  } catch (_: Exception) {
+    null
   }
 
   private fun save(context: Context, mimeType: String, kind: String, text: String?, image: File?, size: Long) {

@@ -19,7 +19,7 @@ import {
 } from '../../domain/connectivity/observationParsers';
 import { parseReceiptText, RECEIPT_PARSER_VERSION } from '../../domain/connectivity/receiptParser';
 import { findPaymentAppByName, findPaymentAppByPackage } from '../../domain/connectivity/bankRegistry';
-import { AUTO_FILE_KEY, canClassify, guessCategoryName, isUnattendedSource, looksLikeOwnMoney } from '../../domain/transactions/autoFile';
+import { AUTO_FILE_KEY, canClassify, guessCategoryName, isCapturedSource, isUnattendedSource, looksLikeOwnMoney } from '../../domain/transactions/autoFile';
 import type { Account } from '../../domain/accounts/account';
 import { sha256Hex } from '../../shared/sha256';
 import { err, ok, type Result } from '../../shared/result';
@@ -110,7 +110,7 @@ export function ingestionUseCases(ctx: VaultContext) {
    * Returns null when it must stay unclassified.
    */
   async function autoFile(r: VaultRepositories, tx: Transaction, account: Account, rawText: string) {
-    if (tx.status !== 'completed' || !isUnattendedSource(tx.source) || !(await autoFiling(r))) return null;
+    if (tx.status !== 'completed' || !isCapturedSource(tx.source) || !(await autoFiling(r))) return null;
     const incoming = tx.type === 'unclassified_incoming';
     if (looksLikeOwnMoney(rawText, account.kind, incoming ? 'credit' : 'debit')) return null;
     const type = incoming ? ('income' as const) : ('expense' as const);
@@ -219,7 +219,7 @@ export function ingestionUseCases(ctx: VaultContext) {
     const now = clock.now();
     const tz = clock.tzOffsetMin();
     const explicitLocalDate = input.localDate && isLocalDate(input.localDate) ? input.localDate : null;
-    const occurredAt = input.occurredAt ?? (explicitLocalDate ? noonOf(explicitLocalDate, tz) : now);
+    const occurredAt = input.occurredAt ?? (explicitLocalDate && explicitLocalDate !== toLocalDate(now, tz) ? noonOf(explicitLocalDate, tz) : now);
     const localDate = explicitLocalDate ?? toLocalDate(occurredAt, tz);
 
     const parsed = input.structured
@@ -383,8 +383,13 @@ export function ingestionUseCases(ctx: VaultContext) {
       }
 
       // Cross-source exact UTR + amount match even when payment app notification lacked accountId
-      let matchedTxId: string | null = null;
-      if (resolvedAccountId) {
+      let matchedTxId: string | null =
+        parsed.reference && input.source !== 'account_aggregator'
+          ? await r.imports.recordedFrom({ amount: parsed.amountPaise, direction: parsed.direction, reference: parsed.reference })
+          : null;
+      if (matchedTxId) {
+        // Same message as before; the user may have corrected the amount since.
+      } else if (resolvedAccountId) {
         const decision = decideMatch(probe, candidatesWithSource);
         if (decision.kind === 'auto_link') matchedTxId = decision.transactionId;
         else if (decision.kind === 'review') {

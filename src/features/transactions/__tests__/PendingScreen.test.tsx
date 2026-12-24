@@ -120,3 +120,27 @@ test('sharing something captured but not yet posted is recognised, and failed ca
   const found = await v.pending.findRecorded({ amount: 12000 as never, direction: 'debit', localDate: '2026-11-20' as never, reference: null });
   expect(found).toMatchObject({ waiting: true });
 });
+
+test('a payment whose amount was corrected is still recognised when its receipt or app alert arrives', async () => {
+  const { v, sms } = await setup();
+  await sms('Rs. 250.00 debited from A/c XX1111 to Swiggy. UPI Ref: 601111111111');
+  const [item] = await v.pending.list();
+  await v.pending.record(item!, { amount: 27500 as never, accountId: item!.accountId, targetType: 'expense', categoryId: null, counterpartyAccountId: null });
+  const seen = { amount: 25000 as never, direction: 'debit' as const, localDate: '2026-11-20' as never, reference: '601111111111' };
+  expect(await v.pending.findRecorded(seen)).toMatchObject({ id: item!.id, amount: 27500 });
+  expect(await v.pending.findRecorded({ ...seen, direction: 'credit' })).toBeNull();
+  await v.ingestion.ingestObservation({ source: 'notification', packageName: 'com.google.android.apps.nbu.paisa.user', title: 'Payment sent', rawText: 'Paid ₹250.00 to Swiggy. UPI Ref: 601111111111', occurredAt: at + 60_000 });
+  expect(await v.pending.list()).toHaveLength(1);
+});
+
+test('a shared payment approved without a category counts as spending and waits for its details', async () => {
+  const { v, sms } = await setup();
+  await sms('Rs. 10.00 debited from A/c XX1111 to Tea. UPI Ref: 601111111119');
+  const accountId = (await v.pending.list())[0]!.accountId;
+  const out = await v.ingestion.ingestObservation({ source: 'share_intent', accountId, rawText: 'Paid Rs. 99.00 to Metro Card. UPI Ref No: 777712345678. Payment successful', occurredAt: at });
+  if (!out.ok || !('transactionId' in out.value)) throw new Error('not recorded');
+  const id = out.value.transactionId;
+  expect(await v.pending.record({ id, kind: 'tx' }, { amount: 9900 as never, accountId, targetType: 'expense', categoryId: null, counterpartyAccountId: null })).toMatchObject({ ok: true, value: { done: false } });
+  expect((await v.pending.list()).find((i) => i.id === id)).toMatchObject({ confirmed: true });
+  expect(await v.transactions.details(id)).toMatchObject({ ok: true, value: { type: 'expense' } });
+});

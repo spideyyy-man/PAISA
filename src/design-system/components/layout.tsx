@@ -72,13 +72,14 @@ export function Screen({ children, scroll = true, background, footer, onRefresh,
   }, [keyboardVisible]);
 
   const bottom = (tabBarSpace ? size.tabBar + space.xl : space.xl) + (footer ? 0 : insets.bottom);
-  const content = [styles.content, { paddingTop: insets.top + space.sm, paddingBottom: bottom }, contentStyle];
+  const content = [styles.content, { paddingTop: space.sm, paddingBottom: bottom }, contentStyle];
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       {background ? <GeometricBackground /> : null}
       {scroll ? (
         <ScrollView
           ref={activeScrollRef}
+          style={{ marginTop: insets.top }}
           contentContainerStyle={content}
           keyboardShouldPersistTaps="handled"
           automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
@@ -87,7 +88,7 @@ export function Screen({ children, scroll = true, background, footer, onRefresh,
           {children}
         </ScrollView>
       ) : (
-        <View style={[content, styles.flex]}>{children}</View>
+        <View style={[content, styles.flex, { marginTop: insets.top }]}>{children}</View>
       )}
       {footer ? <View style={[styles.footer, { paddingBottom: (keyboardVisible ? space.md : insets.bottom + space.lg) }]}>{footer}</View> : null}
     </KeyboardAvoidingView>

@@ -49,6 +49,9 @@ export function OnboardingReviewScreen({ navigation }: OnboardingScreen<'Review'
             </Text>
             <Text style={[type.caption, { color: colors.grey, marginTop: 4 }]}>Bank SMS: {state.data.health.find((h) => h.source === 'sms')?.enabled ? 'on' : 'off'}. Payment alerts: {state.data.health.find((h) => h.source === 'notification')?.enabled ? 'on' : 'off'}.</Text>
           </Card>
+          {state.data.health.some((h) => (h.source === 'sms' || h.source === 'notification') && h.enabled) ? null : (
+            <Button label="Record payments automatically" variant="secondary" onPress={() => navigation.navigate('Collection')} />
+          )}
         </>
       )}
     </Screen>

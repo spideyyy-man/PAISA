@@ -49,7 +49,9 @@ object CaptureAlert {
     val toYou = Regex("\\b(paid|sent) you\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)
     val debit = !toYou && DEBIT.containsMatchIn(text)
     if (!debit && !CREDIT.containsMatchIn(text)) return null
-    return Seen(amount, !debit)
+    // "500.0" and "500.00" read as 500, "99.5" as 99.50.
+    val tidy = amount.replace(Regex("\\.0+$"), "").replace(Regex("\\.\\d$")) { it.value + "0" }
+    return Seen(tidy, !debit)
   }
 
   fun show(context: Context, packageName: String, title: String?, body: String, eventId: String) {

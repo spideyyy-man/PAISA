@@ -257,7 +257,7 @@ export function HomeScreen({ navigation }: Props) {
 
           <View style={styles.quick}>
             {(['expense', 'income', 'transfer'] as const).map((t) => (
-              <Button key={t} label={t === 'expense' ? 'Expense' : t === 'income' ? 'Income' : 'Transfer'} variant="secondary" icon={t === 'expense' ? 'arrow-up-right' : t === 'income' ? 'arrow-down-left' : 'arrow-left-right'} onPress={() => navigation.navigate('AddTransaction', { type: t })} style={{ flex: 1 }} />
+              <Button key={t} label={t === 'expense' ? 'Expense' : t === 'income' ? 'Income' : 'Transfer'} variant="secondary" onPress={() => navigation.navigate('AddTransaction', { type: t })} style={{ flex: 1 }} />
             ))}
           </View>
 

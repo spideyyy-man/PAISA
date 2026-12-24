@@ -6,6 +6,8 @@ const SHARES = [
   ['SEND', 'image/*'],
   ['SEND', 'application/pdf'],
   ['SEND_MULTIPLE', 'image/*'],
+  // Some apps share a receipt as a file of no particular type.
+  ['SEND', '*/*'],
 ];
 
 /** Share-to-Paisa: SEND intent filters plus MainActivity forwarding, so a regenerated android/ keeps the feature. */

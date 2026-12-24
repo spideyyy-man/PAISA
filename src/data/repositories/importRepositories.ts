@@ -143,6 +143,15 @@ export class SqlImportRepository implements ImportRepository {
     return rows.map(toEvidence);
   }
 
+  async recordedFrom(p: { amount: Paise; direction: 'debit' | 'credit'; reference: string }) {
+    const rows = await this.db.all<{ id: string }>(
+      `SELECT t.id FROM transaction_evidence e JOIN transactions t ON t.id = e.transaction_id
+        WHERE t.deleted_at IS NULL AND e.parsed_reference = ? AND e.parsed_amount_paise = ? AND e.parsed_direction = ? LIMIT 1`,
+      [p.reference, p.amount, p.direction],
+    );
+    return rows[0]?.id ?? null;
+  }
+
   async ignoredEvidence(p: { amount: Paise; localDate: LocalDate }) {
     const rows = await this.db.all<EvRow>(
       `SELECT * FROM transaction_evidence WHERE state = 'ignored' AND parsed_amount_paise = ? AND parsed_local_date = ? LIMIT 30`,

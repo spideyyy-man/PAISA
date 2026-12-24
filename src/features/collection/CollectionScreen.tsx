@@ -34,6 +34,9 @@ const NOTIF_UNAVAILABLE_BODY =
 const SMS_AVAILABLE_BODY =
   "Reads only transaction alerts from your bank's official sender IDs (SBI, HDFC, ICICI, Axis, Kotak and more). Personal messages, promotions and OTPs are dropped without being stored.";
 
+/** What saves the most typing comes first. */
+const ORDER: CollectionSource[] = ['sms', 'notification', 'csv_import', 'manual', 'account_aggregator'];
+
 /** S13 / S76 / P-09. Shows real permission status only; no fake "collecting" states (INTEGRATION_LIMITATIONS §5). */
 export function CollectionScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
@@ -88,7 +91,7 @@ export function CollectionScreen() {
       {state.status !== 'ready' ? (
         <SkeletonRows count={3} />
       ) : (
-        state.data.map((h) => {
+        [...state.data].sort((a, b) => ORDER.indexOf(a.source) - ORDER.indexOf(b.source)).map((h) => {
           const isNotif = h.source === 'notification' && notifAvailable;
           const smsLive = h.source === 'sms' && smsAvailable;
           const c = smsLive

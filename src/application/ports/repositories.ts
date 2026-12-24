@@ -241,6 +241,8 @@ export interface ImportRepository {
   evidenceForTransaction(transactionId: string): Promise<Evidence[]>;
   /** Evidence awaiting a decision, with or without open candidates. */
   pendingEvidence(withCandidates: boolean, limit: number): Promise<Evidence[]>;
+  /** The live transaction whose own message had this reference and amount, even if the amount was edited since. */
+  recordedFrom(p: { amount: Paise; direction: 'debit' | 'credit'; reference: string }): Promise<string | null>;
   /** Messages the user crossed or ignored with this amount, around this date. */
   ignoredEvidence(p: { amount: Paise; localDate: LocalDate }): Promise<Evidence[]>;
   setEvidenceState(id: string, p: { state: EvidenceState; transactionId: string | null; linkMethod: LinkMethod | null }, now: EpochMs): Promise<void>;

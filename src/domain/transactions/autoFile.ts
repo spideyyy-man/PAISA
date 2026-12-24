@@ -7,11 +7,14 @@ export const AUTO_FILE_KEY = 'auto_file_captured';
 /** Sources that arrive with no one at the keyboard. A shared receipt is not one: its screen asks. */
 export const isUnattendedSource = (s: TxSource): boolean => s === 'sms' || s === 'notification' || s === 'account_aggregator';
 
+/** Everything Paisa reads for the user, a shared receipt included. */
+export const isCapturedSource = (s: TxSource): boolean => isUnattendedSource(s) || s === 'share_intent';
+
 /** True while the user may still say what a captured payment was, including turning it into a transfer. */
 export const canClassify = (t: Pick<Transaction, 'type' | 'needsReview' | 'source'>): boolean =>
   t.type === 'unclassified_incoming' ||
   t.type === 'unclassified_outgoing' ||
-  (t.needsReview && isUnattendedSource(t.source) && (t.type === 'expense' || t.type === 'income'));
+  (t.needsReview && isCapturedSource(t.source) && (t.type === 'expense' || t.type === 'income'));
 
 /** Money that only moves between the user's own pockets: filing it as spending or income would count it twice. */
 export function looksLikeOwnMoney(text: string, accountKind: AccountKind, direction: 'debit' | 'credit'): boolean {

@@ -64,6 +64,8 @@ export function pendingUseCases(ctx: VaultContext) {
 
   /** Same amount and direction, with the same reference or, when either lacks one, within a day. */
   async function posted(seen: Seen) {
+    const original = seen.reference ? await repos.imports.recordedFrom({ ...seen, reference: seen.reference }) : null;
+    if (original) return repos.transactions.findById(original);
     const incoming = seen.direction === 'credit';
     const pool = (await repos.imports.matchPoolAllAccounts({ amount: seen.amount, localDate: seen.localDate })).filter(
       (t) => (t.type === 'income' || t.type === 'unclassified_incoming' || t.type === 'refund') === incoming || t.type === 'transfer',

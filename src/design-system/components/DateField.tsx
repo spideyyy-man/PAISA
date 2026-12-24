@@ -52,5 +52,5 @@ export function TimeField({ label, value, onChange }: { label: string; value: st
 
 const styles = StyleSheet.create({
   wrap: { gap: space.sm, flex: 1 },
-  field: { height: size.control, borderRadius: radius.input, backgroundColor: colors.input, flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.lg },
+  field: { minHeight: size.control, borderWidth: 1.5, borderColor: colors.outline, borderRadius: radius.input, backgroundColor: colors.input, flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.lg },
 });

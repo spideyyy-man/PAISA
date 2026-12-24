@@ -122,7 +122,7 @@ export function AccountFormScreen() {
             <Banner
               tone="info"
               icon="info"
-              text={`Automatic bank connection is unavailable (${connInfo.reason ?? 'no provider configured'}). Add this account manually below — Paisa never asks for banking passwords, PINs, or OTPs.`}
+              text="Paisa never asks for banking passwords, PINs or OTPs."
             />
           ) : null}
         </>
@@ -132,7 +132,7 @@ export function AccountFormScreen() {
         <TextField label="Bank or provider (optional)" value={institution} onChangeText={setInstitution} error={fieldErrors.institution} maxLength={60} />
       ) : null}
       {kind !== 'cash' ? (
-        <TextField label="Last 4 digits (optional)" value={last4} onChangeText={(t) => setLast4(t.replace(/\D/g, '').slice(0, 4))} keyboardType="number-pad" error={fieldErrors.last4} helper="Helps match statements later. Never enter the full number." />
+        <TextField label="Last 4 digits (optional)" value={last4} onChangeText={(t) => setLast4(t.replace(/\D/g, '').slice(0, 4))} keyboardType="number-pad" error={fieldErrors.last4} helper="Matches bank SMS and statements to this account. Never enter the full number." />
       ) : null}
       {!existing ? (
         <>

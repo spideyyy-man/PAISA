@@ -118,9 +118,9 @@ function PendingCard({ item, categories, accounts, onDone, onRemoved }: {
       </ScrollView>
       {error ? <Banner tone="danger" text={error} /> : null}
       <View style={styles.actions}>
-        <Pressable accessibilityRole="button" accessibilityLabel={`Not a payment: ${name}`} disabled={busy} onPress={() => void cross()} style={[styles.action, styles.cross, busy && styles.busy]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`Remove: ${name}`} accessibilityHint="Not a real payment" disabled={busy} onPress={() => void cross()} style={[styles.action, styles.cross, busy && styles.busy]}>
           <Icon name="x" color={colors.danger} />
-          <Text style={[type.button, { color: colors.danger }]}>Not a payment</Text>
+          <Text style={[type.button, { color: colors.danger }]}>Remove</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={`Record: ${name}`} disabled={busy} onPress={() => void tick()} style={[styles.action, styles.tick, busy && styles.busy]}>
           <Icon name="check" color={colors.onLime} />
@@ -211,7 +211,7 @@ export function PendingScreen() {
 const styles = StyleSheet.create({
   chips: { gap: space.sm },
   actions: { flexDirection: 'row', gap: space.md },
-  action: { flex: 1, flexDirection: 'row', gap: space.sm, minHeight: 56, borderRadius: radius.button, alignItems: 'center', justifyContent: 'center' },
+  action: { flex: 1, flexDirection: 'row', gap: space.sm, paddingHorizontal: space.sm, minHeight: 56, borderRadius: radius.button, alignItems: 'center', justifyContent: 'center' },
   cross: { borderWidth: 1.5, borderColor: colors.danger },
   tick: { backgroundColor: colors.lime },
   busy: { opacity: 0.5 },
