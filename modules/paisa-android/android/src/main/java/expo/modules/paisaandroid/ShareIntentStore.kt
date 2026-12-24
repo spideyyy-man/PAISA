@@ -55,8 +55,9 @@ object ShareIntentStore {
       save(context, mime, kind, null, null, size)
       return
     }
-    val copied = copyToPrivate(context, uri) ?: return
-    save(context, mime, kind, null, copied, copied.length())
+    // Kept even when unreadable, so the share screen can say so instead of nothing happening.
+    val copied = copyToPrivate(context, uri)
+    save(context, mime, kind, null, copied, copied?.length() ?: 0)
   }
 
   private fun known(type: String) = type.startsWith("image/") || type == "application/pdf"

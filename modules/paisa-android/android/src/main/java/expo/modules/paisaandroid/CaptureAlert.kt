@@ -94,7 +94,7 @@ object CaptureAlert {
 
       val heading = "₹${seen.amount} ${if (seen.credit) "received" else "paid"}"
       val hidden = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setSmallIcon(R.drawable.ic_stat_paisa)
         .setContentTitle("Paisa")
         .setContentText("New payment caught")
         .build()
@@ -102,7 +102,7 @@ object CaptureAlert {
         TAG,
         notificationId,
         NotificationCompat.Builder(context, CHANNEL_ID)
-          .setSmallIcon(android.R.drawable.stat_notify_chat)
+          .setSmallIcon(R.drawable.ic_stat_paisa)
           .setContentTitle(heading)
           .setContentText("Caught by Paisa. Tap to add details.")
           .setContentIntent(open)

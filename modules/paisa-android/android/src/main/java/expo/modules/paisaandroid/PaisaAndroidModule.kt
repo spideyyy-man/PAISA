@@ -7,6 +7,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -80,13 +81,22 @@ class PaisaAndroidModule : Module() {
         promise.resolve("")
         return@AsyncFunction
       }
+      // A native crash in the recogniser cannot be caught, and the saved share would replay it on every launch.
+      val running = File(ctx.filesDir, "paisa_ocr_running")
+      if (running.delete()) {
+        promise.reject("OCR_CRASHED", "Paisa could not read this picture. Add the payment by hand.", null)
+        return@AsyncFunction
+      }
       try {
+        running.createNewFile()
         val image = InputImage.fromFilePath(ctx, Uri.parse(uriString))
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         recognizer.process(image)
           .addOnSuccessListener { visionText -> promise.resolve(visionText.text ?: "") }
           .addOnFailureListener { e -> promise.reject("OCR_FAILED", e.message, e) }
+          .addOnCompleteListener { running.delete() }
       } catch (e: Exception) {
+        running.delete()
         promise.reject("OCR_ERROR", e.message, e)
       }
     }

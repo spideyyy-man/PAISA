@@ -98,7 +98,7 @@ object TransactionNotifier {
       val openPi = PendingIntent.getActivity(context, txId.hashCode(), launch, flags)
 
       val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setSmallIcon(R.drawable.ic_stat_paisa)
         .setContentTitle(title(event))
         .setContentText(text(event))
         .setStyle(NotificationCompat.BigTextStyle().bigText(text(event)))
@@ -113,7 +113,7 @@ object TransactionNotifier {
         val publicText = if (amt.isEmpty()) "Paisa tracked a transaction" else "Paisa tracked ₹$amt"
         builder.setPublicVersion(
           NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(R.drawable.ic_stat_paisa)
             .setContentTitle("Paisa")
             .setContentText(publicText)
             .build(),
