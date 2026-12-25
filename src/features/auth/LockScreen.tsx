@@ -1,22 +1,34 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Banner, Button, colors, Icon, Screen, space, type } from '../../design-system';
-import { signOut, unlockRemembered } from '../../app/sessionController';
+import { unlockRemembered } from '../../app/sessionController';
 import { useSession } from '../../app/state/session';
 
 /** S06. Shown after auto-lock when Remember Me is on. Fingerprint unlock is a later enhancement. */
 export function LockScreen() {
+  const auth = useSession((s) => s.auth);
   const userId = useSession((s) => s.preferredUserId);
   const set = useSession((s) => s.set);
+  const [name, setName] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  useEffect(() => {
+    void auth
+      ?.listUsers()
+      .then((list) => setName(list.find((u) => u.id === userId)?.displayName ?? null))
+      .catch(() => undefined); // the button then just says "Continue"
+  }, [auth, userId]);
+
   const unlock = async () => {
-    if (!userId) return;
     setBusy(true);
-    const ok = await unlockRemembered(userId);
-    setBusy(false);
-    if (!ok) setFailed(true);
+    try {
+      if (!userId || !(await unlockRemembered(userId))) setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -24,8 +36,8 @@ export function LockScreen() {
       background
       footer={
         <>
-          <Button label="Continue" arrow="forward" onPress={unlock} loading={busy} />
-          <Button label="Use password or switch user" variant="secondary" onPress={() => set({ status: 'signedOut' })} />
+          {failed ? null : <Button label={name ? `Continue as ${name}` : 'Continue'} arrow="forward" onPress={unlock} loading={busy} />}
+          <Button label="Use password or switch user" variant={failed ? 'primary' : 'secondary'} disabled={busy} onPress={() => set({ status: 'signedOut' })} />
         </>
       }
     >
@@ -33,15 +45,10 @@ export function LockScreen() {
         <View style={styles.ring}>
           <Icon name="lock" color={colors.lime} size={32} />
         </View>
-        <Text style={type.page}>Paisa is locked</Text>
-        <Text style={[type.body, { color: colors.grey, textAlign: 'center' }]}>Locked after being in the background. Your data stays encrypted until you continue.</Text>
+        <Text style={type.page} accessibilityRole="header">Paisa is locked</Text>
+        <Text style={[type.body, { color: colors.grey, textAlign: 'center' }]}>Your data stays encrypted until you continue.</Text>
       </View>
-      {failed ? (
-        <>
-          <Banner tone="warning" text="Your saved sign-in has expired. Please sign in with your password." />
-          <Button label="Sign in" variant="secondary" onPress={() => void signOut()} />
-        </>
-      ) : null}
+      {failed ? <Banner tone="warning" text="Your saved sign-in could not open Paisa. Please sign in with your password." /> : null}
     </Screen>
   );
 }

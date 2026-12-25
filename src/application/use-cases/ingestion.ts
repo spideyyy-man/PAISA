@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { daysBetween, isLocalDate, toLocalDate, type EpochMs, type LocalDate } from '../../domain/dates/localDate';
 import { invariant, notFound, type AppError } from '../../domain/errors';
 import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
-import { decideMatch, scoreMatch, type CandidateTx, type EvidenceProbe, type MatchScore } from '../../domain/matching/matchScore';
+import { decideMatch, refKey, scoreMatch, type CandidateTx, type EvidenceProbe, type MatchScore } from '../../domain/matching/matchScore';
 import { subtractPaise, type Paise } from '../../domain/money/paise';
 import {
   isUnclassified,
@@ -18,8 +18,9 @@ import {
   SMS_PARSER_VERSION,
 } from '../../domain/connectivity/observationParsers';
 import { parseReceiptText, RECEIPT_PARSER_VERSION } from '../../domain/connectivity/receiptParser';
-import { findPaymentAppByName, findPaymentAppByPackage } from '../../domain/connectivity/bankRegistry';
-import { AUTO_FILE_KEY, canClassify, guessCategoryName, isCapturedSource, isUnattendedSource, looksLikeOwnMoney } from '../../domain/transactions/autoFile';
+import { findPaymentAppByName, findPaymentAppByPackage, INDIAN_BANKS } from '../../domain/connectivity/bankRegistry';
+import { AUTO_FILE_KEY, awaitsSorting, canClassify, guessCategoryName, isCapturedSource, isUnattendedSource, looksLikeOwnMoney } from '../../domain/transactions/autoFile';
+import { FITS, merchantKeyOf } from '../../domain/transactions/merchantMemory';
 import type { Account } from '../../domain/accounts/account';
 import { sha256Hex } from '../../shared/sha256';
 import { err, ok, type Result } from '../../shared/result';
@@ -44,6 +45,8 @@ export type ObservationInput = {
   parserVersion?: string;
   /** Explicit accountId when known from an authorized bank provider (AA) or user-confirmed share. */
   accountId?: string | null;
+  /** The user has already said this is not the payment it looks like. The same reference still links. */
+  notDuplicate?: boolean;
   /** Structured fields when supplied by AA provider (overrides regex parsing). */
   structured?: {
     amountPaise: Paise;
@@ -60,6 +63,15 @@ export type ObservationInput = {
 
 /** Same reference and amount, compatible direction (or a reversal of the original). */
 const sameEvent = (s: MatchScore | null, isReversal: boolean) => Boolean(s?.signals.includes('reference') && (isReversal || s.signals.includes('direction')));
+
+/**
+ * A bank message about money coming back, with no original it belongs to, is an ordinary credit: a `reversed` row counts as zero
+ * and would lose it. Shared receipts and provider rows keep the status their screen or bank gave.
+ */
+const postedStatus = (status: TxStatus, direction: Evidence['direction'], source: Evidence['source']): TxStatus =>
+  status === 'reversed' && direction === 'credit' && (source === 'sms' || source === 'notification') ? 'completed' : status;
+
+const isMoneyIn = (t: Pick<Transaction, 'type'>) => t.type === 'income' || t.type === 'refund' || t.type === 'unclassified_incoming';
 
 export type IngestionOutcome =
   | { kind: 'duplicate_ignored'; evidenceId: string | null }
@@ -79,7 +91,7 @@ export function ingestionUseCases(ctx: VaultContext) {
   const { repos, uow, clock, ids, events } = ctx;
 
   /** Applies a later observation's status to the transaction it was linked to; stale regressions are ignored. */
-  async function applyObservedStatus(r: VaultRepositories, tx: TransactionWithEntries, observed: TxStatus, source: Evidence['source'], now: EpochMs, rawText: string): Promise<boolean> {
+  async function applyObservedStatus(r: VaultRepositories, tx: TransactionWithEntries, observed: TxStatus, reason: string, now: EpochMs, rawText: string): Promise<boolean> {
     const resolution = resolveObservedStatus(tx.status, observed);
     if (!resolution.changed) return false;
     await r.transactions.setStatus(tx.id, resolution.nextStatus, now);
@@ -90,7 +102,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       action: 'status_change',
       before: { status: tx.status },
       after: { status: resolution.nextStatus },
-      reason: `evidence:${source}`,
+      reason,
       at: now,
     });
     if (resolution.nextStatus === 'completed' && isUnclassified(tx.type) && tx.entries[0]) {
@@ -104,6 +116,8 @@ export function ingestionUseCases(ctx: VaultContext) {
 
   const autoFiling = async (r: VaultRepositories) => (await r.settings.get<boolean>(AUTO_FILE_KEY)) !== false;
 
+  const uncategorised = (r: VaultRepositories, type: 'income' | 'expense') => r.categories.findSystem(type, type === 'income' ? 'Uncategorised income' : 'Uncategorised');
+
   /**
    * Files a captured payment as spending or income so reports include it with no typing: the user's last choice
    * for this merchant, then a known merchant name, then "Uncategorised" (flagged for review).
@@ -114,16 +128,66 @@ export function ingestionUseCases(ctx: VaultContext) {
     const incoming = tx.type === 'unclassified_incoming';
     if (looksLikeOwnMoney(rawText, account.kind, incoming ? 'credit' : 'debit')) return null;
     const type = incoming ? ('income' as const) : ('expense' as const);
-    const memory = await makeMerchantMemory(r, clock).merchantMemoryFor(tx.description);
+    const found = await makeMerchantMemory(r, clock).merchantMemoryFor(tx.description);
+    // A remembered refund says nothing about the next purchase. Money back from a shop the user buys from is likely a refund, so that still waits.
+    const memory = found && (incoming || FITS.debit.includes(found.targetType)) ? found : null;
     if (memory && memory.targetType !== type) return null; // a remembered transfer or refund stays one tap in the queue
     const cats = await r.categories.list({ kind: type });
     // A salary alert often names the employer only in the message body, never in the merchant.
     const guess = memory ? null : guessCategoryName(incoming ? `${tx.description} ${rawText}` : tx.description, incoming);
     const known = cats.find((c) => (memory ? c.id === memory.categoryId : c.name === guess));
-    const category = known ?? cats.find((c) => c.name === (incoming ? 'Uncategorised income' : 'Uncategorised'));
+    const category = known ?? (await uncategorised(r, type));
     if (!category) return null;
     // Filed so reports count it at once, and left in Pending until the user ticks it.
     return { type, categoryId: category.id, needsReview: true };
+  }
+
+  /** What to file a payment as now that it has a name; null when it already has a real category or nothing better is known. */
+  async function refile(r: VaultRepositories, tx: TransactionWithEntries, description: string, rawText: string) {
+    const account = tx.entries[0] && (await r.accounts.findById(tx.entries[0].accountId));
+    if (!account || !awaitsSorting(tx)) return null;
+    const type = isMoneyIn(tx) ? ('income' as const) : ('expense' as const);
+    if (!isUnclassified(tx.type) && tx.categoryId !== (await uncategorised(r, type))?.id) return null;
+    // Every message counts: the first may have said "cash" or "refund" where this one does not.
+    const texts = [...(await r.imports.evidenceForTransaction(tx.id)).map((e) => e.rawText ?? ''), rawText].join('\n');
+    return autoFile(r, { ...tx, description, type: type === 'income' ? 'unclassified_incoming' : 'unclassified_outgoing' }, account, texts);
+  }
+
+  /** The bank's SMS often has no payee; the app's alert for the same payment does. */
+  async function nameFrom(r: VaultRepositories, tx: TransactionWithEntries, seen: Pick<Evidence, 'merchant' | 'rawText' | 'source'>, now: EpochMs): Promise<TransactionWithEntries> {
+    if (!tx.needsReview || !seen.merchant || merchantKeyOf(tx.description) !== null) return tx;
+    const { entries, ...plain } = tx;
+    const named = { description: seen.merchant, ...(await refile(r, tx, seen.merchant, seen.rawText)) };
+    await r.transactions.replace({ ...plain, ...named, updatedAt: now }, entries);
+    await r.audit.record({
+      id: ids.uuid(), entityType: 'transaction', entityId: tx.id, action: 'update', reason: `named:${seen.source}`,
+      before: { description: plain.description, type: plain.type, categoryId: plain.categoryId }, after: named, at: now,
+    });
+    return { ...tx, ...named, updatedAt: now };
+  }
+
+  /** Alerts of this same payment that came first and waited for an account: the shared reference now says which account, and teaches it to their app. */
+  async function linkWaitingAlerts(r: VaultRepositories, txId: string, seen: { amount: Paise; direction: 'debit' | 'credit'; reference: string | null; accountId: string }, now: EpochMs) {
+    const ref = refKey(seen.reference);
+    if (!ref) return;
+    for (const e of await r.imports.waitingAlerts(seen)) {
+      if (refKey(e.reference) !== ref || (e.accountId && e.accountId !== seen.accountId) || e.parsedStatus === 'failed' || e.parsedStatus === 'reversed') continue;
+      const tx = await r.transactions.findById(txId);
+      if (!tx || tx.status === 'failed' || tx.status === 'reversed') return;
+      const named = await nameFrom(r, tx, e, now);
+      await r.imports.updateEvidenceAccount(e.id, seen.accountId, now);
+      await r.imports.setEvidenceState(e.id, { state: 'linked', transactionId: txId, linkMethod: 'auto_exact' }, now);
+      await r.imports.decideCandidates(e.id, txId, now);
+      if (e.parsedStatus) await applyObservedStatus(r, named, e.parsedStatus, `evidence:${e.source}`, now, e.rawText);
+      if (e.paymentSourceId) {
+        await r.paymentSources.upsertMapping(
+          e.paymentSourceId,
+          { accountId: seen.accountId, isDefault: false, vpa: null, confidence: 85, learnedFromEvidence: true, confirmedByUserAt: null },
+          ids.uuid(),
+          now,
+        );
+      }
+    }
   }
 
   /** A UPI reference seen leaving one of the user's accounts and arriving in another is one transfer. */
@@ -132,7 +196,7 @@ export function ingestionUseCases(ctx: VaultContext) {
     const incoming = seen.direction === 'credit';
     const opposite: Transaction['type'][] = incoming ? ['expense', 'unclassified_outgoing'] : ['income', 'unclassified_incoming'];
     const other = (await r.imports.matchPoolAllAccounts({ amount: seen.amount, localDate: seen.localDate })).find(
-      (t) => t.reference === seen.reference && t.status === 'completed' && isUnattendedSource(t.source) && opposite.includes(t.type) && t.entries[0]?.accountId !== account.id,
+      (t) => refKey(t.reference) === refKey(seen.reference) && t.status === 'completed' && isUnattendedSource(t.source) && opposite.includes(t.type) && t.entries[0]?.accountId !== account.id,
     );
     if (!other) return null;
     const theirs = await r.accounts.findById(other.entries[0]!.accountId);
@@ -174,9 +238,10 @@ export function ingestionUseCases(ctx: VaultContext) {
    * Resolves the underlying financial account ONLY when unambiguous evidence exists:
    * 1. Explicit accountId (e.g. from Account Aggregator).
    * 2. Stored-value wallet event (e.g. FamApp wallet) -> matches wallet account, never a bank account.
-   * 3. Explicit VPA alias in account_aliases.
-   * 4. Explicit last4 match (unique non-archived account with that last4).
-   * 5. Payment source has exactly 1 active non-archived mapped account (never guesses if > 1).
+   * 3. Explicit last4 match (unique non-archived account with those digits, or the only one of them at the sender's bank).
+   * 4. Explicit VPA alias in account_aliases, when no account number is shown (it is usually the other party's).
+   * 5. Payment source has exactly 1 non-archived mapped account (never guesses if > 1), unless the message
+   *    shows digits that are not that account's.
    */
   async function resolveAccountId(
     r: VaultRepositories,
@@ -184,6 +249,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       explicitAccountId?: string | null;
       last4: string | null;
       vpa: string | null;
+      sender: string | null;
       isStoredValueWalletEvent: boolean;
       paymentSource: PaymentSource | null;
     },
@@ -200,17 +266,21 @@ export function ingestionUseCases(ctx: VaultContext) {
       if (wallet) return wallet.id;
       return null;
     }
-    if (opts.vpa) {
-      const byVpa = await r.accounts.findByAlias('vpa', opts.vpa);
-      if (byVpa) return byVpa.id;
-    }
     if (opts.last4) {
       const byLast4 = await r.accounts.findByLast4(opts.last4);
       if (byLast4.length === 1) return byLast4[0]!.id;
+      const bank = INDIAN_BANKS.find((b) => opts.sender?.toLowerCase().includes(b.id));
+      const atBank = bank ? byLast4.filter((a) => a.institution === bank.name || a.institution?.toLowerCase().includes(bank.id)) : [];
+      if (atBank.length === 1) return atBank[0]!.id;
+    } else if (opts.vpa) {
+      const byVpa = await r.accounts.findByAlias('vpa', opts.vpa);
+      if (byVpa) return byVpa.id;
     }
-    if (opts.paymentSource && opts.paymentSource.mappings.length === 1) {
-      const mapped = await r.accounts.findById(opts.paymentSource.mappings[0]!.accountId);
-      if (mapped && !mapped.archivedAt) return mapped.id;
+    const mappings = opts.paymentSource?.mappings ?? [];
+    if (mappings.length) {
+      const [mapped, ...others] = (await r.accounts.list()).filter((a) => mappings.some((m) => m.accountId === a.id));
+      const otherAccount = opts.last4 && mapped?.last4 && !mapped.last4.endsWith(opts.last4);
+      if (mapped && !others.length && !otherAccount) return mapped.id;
     }
     return null;
   }
@@ -281,7 +351,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       parsed.reference ?? '',
       input.rawText.trim(),
     ].join('|');
-    const dedupeKey = sha256Hex(dedupeBase);
+    let dedupeKey = sha256Hex(dedupeBase);
 
     const result = await uow.run(async (r): Promise<IngestionOutcome> => {
       // "Last captured" on Home/Collection comes from here: a real event reached the vault from this source.
@@ -289,9 +359,14 @@ export function ingestionUseCases(ctx: VaultContext) {
       if (input.externalEventId && (await r.imports.hasExternalEventId(input.source, input.externalEventId))) {
         return { kind: 'duplicate_ignored', evidenceId: null };
       }
-      const existingKeys = await r.imports.existingDedupeKeys(input.source, [dedupeKey]);
-      if (existingKeys.has(dedupeKey)) {
-        return { kind: 'duplicate_ignored', evidenceId: null };
+      for (let again = 1; (await r.imports.existingDedupeKeys(input.source, [dedupeKey])).has(dedupeKey); again++) {
+        // Sharing is a deliberate act, so a receipt that was crossed can be added again, and so can one with no reference
+        // that the user says is a different payment. Messages that repeat on their own cannot.
+        const different = input.notDuplicate && !parsed.reference;
+        const crossed =
+          input.source === 'share_intent' && parsed.amountPaise && (await r.imports.ignoredEvidence({ amount: parsed.amountPaise, localDate })).some((e) => e.dedupeKey === dedupeKey);
+        if (!different && !crossed) return { kind: 'duplicate_ignored', evidenceId: null };
+        dedupeKey = sha256Hex(`${dedupeBase}|${again}`);
       }
 
       const paymentSource =
@@ -303,6 +378,7 @@ export function ingestionUseCases(ctx: VaultContext) {
         explicitAccountId: input.accountId,
         last4: parsed.accountHintLast4,
         vpa: parsed.vpaHint,
+        sender: input.sender ?? null,
         isStoredValueWalletEvent: parsed.isStoredValueWalletEvent,
         paymentSource,
       });
@@ -342,6 +418,22 @@ export function ingestionUseCases(ctx: VaultContext) {
       if (!parsed.amountPaise || !parsed.direction) {
         await r.imports.insertEvidence(baseEvidence, now);
         return { kind: 'parse_failed_needs_review', evidenceId };
+      }
+
+      // The bank's own balance is news whether the payment is new or already known from its app.
+      const named = resolvedAccountId && parsed.balancePaise !== null && parsed.balanceType ? await r.accounts.findById(resolvedAccountId) : null;
+      if (named && (named.bankBalanceAt ?? 0) <= occurredAt) {
+        await r.accounts.updateBankBalance(
+          named.id,
+          {
+            bankBalance: parsed.balancePaise!,
+            bankBalanceType: parsed.balanceType!,
+            bankBalanceSource: input.source,
+            bankBalanceAt: occurredAt,
+            availableCredit: input.structured?.availableCreditPaise ?? null,
+          },
+          now,
+        );
       }
 
       // Build candidate pool: same account if resolved, otherwise cross-account pool for cross-source UTR/amount matching
@@ -387,12 +479,19 @@ export function ingestionUseCases(ctx: VaultContext) {
         parsed.reference && input.source !== 'account_aggregator'
           ? await r.imports.recordedFrom({ amount: parsed.amountPaise, direction: parsed.direction, reference: parsed.reference })
           : null;
+      if (!matchedTxId && parsed.reference && resolvedAccountId && input.source === 'share_intent') {
+        // The account picked for a receipt may not be the one its payment is on.
+        const same = (await r.imports.matchPoolAllAccounts({ amount: parsed.amountPaise, localDate })).filter((t) =>
+          sameEvent(scoreMatch(probe, { ...t, accountIds: t.entries.map((e) => e.accountId) }), parsed.status === 'reversed'),
+        );
+        if (same.length === 1) matchedTxId = same[0]!.id;
+      }
       if (matchedTxId) {
         // Same message as before; the user may have corrected the amount since.
       } else if (resolvedAccountId) {
         const decision = decideMatch(probe, candidatesWithSource);
         if (decision.kind === 'auto_link') matchedTxId = decision.transactionId;
-        else if (decision.kind === 'review') {
+        else if (decision.kind === 'review' && !input.notDuplicate) {
           await r.imports.insertEvidence(baseEvidence, now);
           for (const c of decision.candidates) {
             await r.imports.insertCandidate({ id: ids.uuid(), evidenceId, transactionId: c.transactionId, score: c.score.score, reasons: c.score.signals, status: 'open' }, now);
@@ -409,25 +508,31 @@ export function ingestionUseCases(ctx: VaultContext) {
       }
 
       if (matchedTxId) {
-        const existingTx = await r.transactions.findById(matchedTxId);
-        const resolvedAcc = resolvedAccountId ?? existingTx?.entries[0]?.accountId ?? null;
+        let existingTx = await r.transactions.findById(matchedTxId);
+        if (existingTx) existingTx = await nameFrom(r, existingTx, baseEvidence, now);
+        // The payment's own account, not one guessed from the app, so a wrong guess is not learned again.
+        const on = existingTx?.entries.map((e) => e.accountId) ?? [];
+        const resolvedAcc = resolvedAccountId && on.includes(resolvedAccountId) ? resolvedAccountId : (on[0] ?? resolvedAccountId);
         await r.imports.insertEvidence(
           { ...baseEvidence, accountId: resolvedAcc, state: 'linked', transactionId: matchedTxId, linkMethod: 'auto_exact' },
           now,
         );
         let statusUpdated = false;
         if (existingTx && parsed.status) {
-          statusUpdated = await applyObservedStatus(r, existingTx, parsed.status, input.source, now, input.rawText);
+          // A second message about the same returned money confirms that credit; it does not reverse it.
+          const observed = isMoneyIn(existingTx) ? postedStatus(parsed.status, parsed.direction, input.source) : parsed.status;
+          statusUpdated = await applyObservedStatus(r, existingTx, observed, `evidence:${input.source}`, now, input.rawText);
         }
         // Learn payment_source -> account mapping automatically when reliable evidence links them
         if (paymentSource && resolvedAcc) {
           await r.paymentSources.upsertMapping(
             paymentSource.id,
-            { accountId: resolvedAcc, isDefault: false, vpa: parsed.vpaHint ?? null, confidence: 85, learnedFromEvidence: true, confirmedByUserAt: null },
+            { accountId: resolvedAcc, isDefault: false, vpa: null, confidence: 85, learnedFromEvidence: true, confirmedByUserAt: null },
             ids.uuid(),
             now,
           );
         }
+        if (resolvedAcc) await linkWaitingAlerts(r, matchedTxId, { amount: parsed.amountPaise, direction: parsed.direction, reference: parsed.reference, accountId: resolvedAcc }, now);
         return { kind: 'matched_existing', evidenceId, transactionId: matchedTxId, statusUpdated };
       }
 
@@ -437,7 +542,7 @@ export function ingestionUseCases(ctx: VaultContext) {
           (e) =>
             e.source !== input.source &&
             e.direction === parsed.direction &&
-            (e.reference && parsed.reference ? e.reference === parsed.reference : Math.abs((e.occurredAt ?? e.receivedAt) - occurredAt) <= 3 * 60_000),
+            (e.reference && parsed.reference ? refKey(e.reference) === refKey(parsed.reference) : Math.abs((e.occurredAt ?? e.receivedAt) - occurredAt) <= 3 * 60_000),
         );
         if (crossed) {
           await r.imports.insertEvidence({ ...baseEvidence, state: 'ignored' }, now);
@@ -465,26 +570,12 @@ export function ingestionUseCases(ctx: VaultContext) {
         return { kind: 'needs_review_ambiguous_account', evidenceId, paymentSourceName: paymentSource?.name ?? null };
       }
 
-      // Update observed bank balance if present in evidence
-      if (parsed.balancePaise !== null && parsed.balanceType) {
-        await r.accounts.updateBankBalance(
-          account.id,
-          {
-            bankBalance: parsed.balancePaise,
-            bankBalanceType: parsed.balanceType,
-            bankBalanceSource: input.source,
-            bankBalanceAt: now,
-            availableCredit: input.structured?.availableCreditPaise ?? null,
-          },
-          now,
-        );
-      }
-
       const merged = await mergeSelfTransfer(r, account, {
         amount: parsed.amountPaise, localDate, reference: parsed.reference, direction: parsed.direction, status: parsed.status,
       });
       if (merged) {
         await r.imports.insertEvidence({ ...baseEvidence, state: 'linked', transactionId: merged, linkMethod: 'auto_exact' }, now);
+        await linkWaitingAlerts(r, merged, { amount: parsed.amountPaise, direction: parsed.direction, reference: parsed.reference, accountId: account.id }, now);
         return { kind: 'matched_existing', evidenceId, transactionId: merged, statusUpdated: false };
       }
 
@@ -499,7 +590,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       const tx: Transaction = {
         id: txId,
         type: txType,
-        status: parsed.status,
+        status: postedStatus(parsed.status, parsed.direction, input.source),
         amount: parsed.amountPaise,
         occurredAt,
         tzOffsetMin: tz,
@@ -531,12 +622,13 @@ export function ingestionUseCases(ctx: VaultContext) {
       if (paymentSource) {
         await r.paymentSources.upsertMapping(
           paymentSource.id,
-          { accountId: account.id, isDefault: false, vpa: parsed.vpaHint ?? null, confidence: 85, learnedFromEvidence: true, confirmedByUserAt: null },
+          { accountId: account.id, isDefault: false, vpa: null, confidence: 85, learnedFromEvidence: true, confirmedByUserAt: null },
           ids.uuid(),
           now,
         );
       }
 
+      await linkWaitingAlerts(r, txId, { amount: parsed.amountPaise, direction: parsed.direction, reference: parsed.reference, accountId: account.id }, now);
       return { kind: 'created_unclassified', evidenceId, transactionId: txId, accountId: account.id };
     });
 
@@ -586,6 +678,15 @@ export function ingestionUseCases(ctx: VaultContext) {
       const now = clock.now();
       const tz = clock.tzOffsetMin();
       const localDate = ev.localDate ?? toLocalDate(now, tz);
+      const learnAccount = async () => {
+        if (!ev.paymentSourceId) return;
+        await r.paymentSources.upsertMapping(
+          ev.paymentSourceId,
+          { accountId: account.id, isDefault: false, vpa: null, confidence: 100, learnedFromEvidence: true, confirmedByUserAt: now },
+          ids.uuid(),
+          now,
+        );
+      };
       // Another source of this same payment may already have been posted: link to it instead of posting twice.
       if (ev.reference) {
         const probe: EvidenceProbe = { amount: ev.amount, direction: ev.direction, localDate, reference: ev.reference, accountId: account.id, merchant: ev.merchant };
@@ -596,7 +697,11 @@ export function ingestionUseCases(ctx: VaultContext) {
           await r.imports.updateEvidenceAccount(ev.id, account.id, now);
           await r.imports.setEvidenceState(ev.id, { state: 'linked', transactionId: same.id, linkMethod: 'user_confirmed' }, now);
           await r.imports.decideCandidates(ev.id, same.id, now);
-          if (ev.parsedStatus) await applyObservedStatus(r, same, ev.parsedStatus, ev.source, now, ev.rawText ?? '');
+          await learnAccount();
+          if (ev.parsedStatus) {
+            const observed = isMoneyIn(same) ? postedStatus(ev.parsedStatus, ev.direction, ev.source) : ev.parsedStatus;
+            await applyObservedStatus(r, same, observed, `evidence:${ev.source}`, now, ev.rawText ?? '');
+          }
           const linked = await r.transactions.findById(same.id);
           return linked ? ok(linked) : err(notFound('transaction'));
         }
@@ -621,7 +726,7 @@ export function ingestionUseCases(ctx: VaultContext) {
       const tx: Transaction = {
         id: txId,
         type: txType,
-        status: ev.parsedStatus ?? 'unknown',
+        status: postedStatus(ev.parsedStatus ?? 'unknown', ev.direction, ev.source),
         amount: ev.amount,
         occurredAt: ev.occurredAt ?? noonOf(localDate, tz),
         tzOffsetMin: tz,
@@ -647,20 +752,27 @@ export function ingestionUseCases(ctx: VaultContext) {
       await r.imports.setEvidenceState(ev.id, { state: 'created_transaction', transactionId: txId, linkMethod: 'user_confirmed' }, now);
       await r.imports.decideCandidates(ev.id, null, now);
 
-      if (ev.paymentSourceId) {
-        await r.paymentSources.upsertMapping(
-          ev.paymentSourceId,
-          { accountId: account.id, isDefault: false, vpa: null, confidence: 100, learnedFromEvidence: true, confirmedByUserAt: now },
-          ids.uuid(),
-          now,
-        );
-      }
+      await learnAccount();
+      await linkWaitingAlerts(r, txId, { amount: ev.amount, direction: ev.direction, reference: ev.reference, accountId: account.id }, now);
 
       await r.audit.record({ id: ids.uuid(), entityType: 'transaction', entityId: txId, action: 'create', reason: 'user_confirmed_account', after: tx, at: now });
       return ok(tx);
     });
 
     if (res.ok) events.emit('transactions', 'accounts', 'paymentSources');
+    return res;
+  }
+
+  /** The user says a captured payment went through. Files it as any completed capture is, so it counts at once. */
+  async function completeCaptured(transactionId: string): Promise<Result<void, AppError>> {
+    const res = await uow.run(async (r): Promise<Result<void, AppError>> => {
+      const tx = await r.transactions.findById(transactionId);
+      if (!tx || tx.deletedAt) return err(notFound('transaction'));
+      const [evidence] = await r.imports.evidenceForTransaction(transactionId);
+      await applyObservedStatus(r, tx, 'completed', 'user_confirmed', clock.now(), evidence?.rawText ?? '');
+      return ok(undefined);
+    });
+    if (res.ok) events.emit('transactions', 'accounts');
     return res;
   }
 
@@ -687,14 +799,16 @@ export function ingestionUseCases(ctx: VaultContext) {
       const existing = await r.transactions.findById(v.transactionId);
       if (!existing || existing.deletedAt) return err(notFound('transaction'));
       // Captured before the closure so the post-commit memory write can read it.
-      learnedMerchant = existing.description;
+      learnedMerchant = merchantKeyOf(existing.description) ? existing.description : (v.description ?? null);
       if (!canClassify(existing)) {
         return err(invariant('classify.already', 'Only unclassified transactions can be classified with this action.'));
       }
       const primaryEntry = existing.entries[0];
       if (!primaryEntry) return err(invariant('ledger.missing', 'Transaction has no ledger entry.'));
-      const primaryAccount = await r.accounts.findById(primaryEntry.accountId);
-      if (!primaryAccount) return err(notFound('account'));
+      const postedTo = await r.accounts.findById(primaryEntry.accountId);
+      if (!postedTo) return err(notFound('account'));
+      // The payment is already on this account, so saying what it was is allowed even after the account is archived.
+      const primaryAccount = { ...postedTo, archivedAt: null };
 
       const isIncoming = existing.type === 'unclassified_incoming' || existing.type === 'income';
       if (existing.type === 'expense' && (await r.transactions.refundedTotal(existing.id)) > 0) {
@@ -772,9 +886,11 @@ export function ingestionUseCases(ctx: VaultContext) {
       // The other side of this movement may already have been captured on its own: fold it in, or that account counts it twice.
       if (otherId && existing.status === 'completed') {
         const opposite: Transaction['type'][] = isIncoming ? ['unclassified_outgoing', 'expense'] : ['unclassified_incoming', 'income'];
+        // A statement row the user has since edited is a payment of its own.
+        const untouched = (t: Transaction) => awaitsSorting(t) || (canClassify(t) && t.updatedAt === t.createdAt);
         const gap = (d: LocalDate) => Math.abs(daysBetween(existing.localDate, d));
         const [twin] = (await r.imports.matchPool({ accountId: otherId, amount: existing.amount, localDate: existing.localDate }))
-          .filter((t) => canClassify(t) && opposite.includes(t.type) && t.status === 'completed' && gap(t.localDate) <= 1 && !(t.reference && existing.reference && t.reference !== existing.reference))
+          .filter((t) => untouched(t) && opposite.includes(t.type) && t.status === 'completed' && gap(t.localDate) <= 1 && !(t.reference && existing.reference && refKey(t.reference) !== refKey(existing.reference)))
           .sort((a, b) => gap(a.localDate) - gap(b.localDate));
         if (twin) {
           for (const ev of await r.imports.evidenceForTransaction(twin.id)) {
@@ -792,11 +908,15 @@ export function ingestionUseCases(ctx: VaultContext) {
       events.emit('transactions', 'accounts');
       // Merchant memory: remember what the user picked so the next payment from this
       // merchant pre-fills (or confirms in one tap). Never changes the transaction itself.
-      await makeMerchantMemory(repos, clock).recordMerchantMemory(learnedMerchant, {
-        targetType: v.targetType,
-        categoryId: v.targetType === 'expense' || v.targetType === 'income' ? v.categoryId : null,
-        counterpartyAccountId: v.counterpartyAccountId ?? null,
-      });
+      const memory = makeMerchantMemory(repos, clock);
+      // One refund does not change what the user buys from this merchant.
+      if (v.targetType !== 'refund' || (await memory.merchantMemoryFor(learnedMerchant))?.targetType !== 'expense') {
+        await memory.recordMerchantMemory(learnedMerchant, {
+          targetType: v.targetType,
+          categoryId: v.targetType === 'expense' || v.targetType === 'income' ? v.categoryId : null,
+          counterpartyAccountId: v.counterpartyAccountId ?? null,
+        });
+      }
     }
     return res;
   }
@@ -808,5 +928,5 @@ export function ingestionUseCases(ctx: VaultContext) {
     return repos.transactions.search({ types: ['unclassified_incoming', 'unclassified_outgoing'] }, null, limit);
   }
 
-  return { ingestObservation, confirmEvidenceAccount, classifyTransaction, listUnclassified };
+  return { ingestObservation, confirmEvidenceAccount, completeCaptured, classifyTransaction, listUnclassified };
 }

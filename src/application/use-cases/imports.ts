@@ -3,16 +3,19 @@ import { z } from 'zod';
 import { openingBalanceFromInput, type Account } from '../../domain/accounts/account';
 import type { LocalDate } from '../../domain/dates/localDate';
 import { invariant, notFound, validationError, type AppError } from '../../domain/errors';
-import { DATE_FORMATS, dedupeMaterial, isRowError, parseRow, type ColumnMapping, type DateFormat, type ParsedRow } from '../../domain/import/statement';
+import { DATE_FORMATS, dedupeMaterial, detectDateFormat, guessColumns, headerIndex, isRowError, parseRow, type ColumnGuess, type ColumnMapping, type DateFormat, type ParsedRow } from '../../domain/import/statement';
 import { buildLedgerEntries } from '../../domain/ledger/buildLedger';
 import { decideMatch, type MatchSignal } from '../../domain/matching/matchScore';
 import { assertPaise, type Paise } from '../../domain/money/paise';
+import { guessCategoryName, looksLikeOwnMoney } from '../../domain/transactions/autoFile';
+import { FITS, merchantKeyOf, payeeOf } from '../../domain/transactions/merchantMemory';
 import type { Transaction } from '../../domain/transactions/transaction';
 import { sha256Hex } from '../../shared/sha256';
 import { err, ok, type Result } from '../../shared/result';
 import type { Evidence, ImportBatch, VaultRepositories } from '../ports/repositories';
 import { id, localDate, signedPaise } from '../schemas';
 import { parseInput } from '../validate';
+import { makeMerchantMemory } from './catalog';
 import type { VaultContext } from './context';
 import { noonOf, recordReconciliation } from './reconciliation';
 
@@ -31,6 +34,7 @@ export const columnMappingSchema = z.object({
   ]),
   reference: col.nullable(),
   balance: col.nullable(),
+  columns: z.array(z.string()).optional(),
 });
 
 const importInput = z.object({
@@ -74,7 +78,18 @@ export type ImportPreview = {
   period: { start: LocalDate; end: LocalDate } | null;
 };
 
-export type FileInspection = { columns: string[]; sample: string[][]; rowCount: number };
+/** `uncategorisedCount`: created rows that neither the user's earlier choices nor a known name could file. */
+export type ImportOutcome = ImportBatch & { uncategorisedCount: number };
+
+export type FileInspection = {
+  columns: string[];
+  sample: string[][];
+  rowCount: number;
+  /** What the mapping step starts from. */
+  guess: ColumnGuess;
+  /** The format read from the guessed date column; null when no format fits. */
+  dates: { format: DateFormat; ambiguous: boolean } | null;
+};
 
 /** papaparse handles quoted commas/newlines; a UTF-8 BOM is stripped first. */
 function readCsv(text: string): string[][] {
@@ -99,11 +114,14 @@ export function importUseCases(ctx: VaultContext) {
     if (!fileText.trim()) return err(validationError({ file: 'The file is empty.' }, 'The file is empty.'));
     if (fileText.length > MAX_FILE_CHARS) return err(validationError({ file: 'The file is too large (limit 5 MB).' }, 'The file is too large (limit 5 MB).'));
     const rows = readCsv(fileText);
-    const width = Math.max(0, ...rows.slice(0, 50).map((r) => r.length));
+    const start = hasHeader ? headerIndex(rows) : 0;
+    const width = Math.max(0, ...rows.slice(start, start + 50).map((r) => r.length));
     if (width < 2) return err(validationError({ file: 'This does not look like a CSV statement.' }, 'This does not look like a CSV statement. Export your statement as CSV and try again.'));
-    const head = hasHeader ? rows[0] ?? [] : [];
+    const head = hasHeader ? rows[start] ?? [] : [];
     const columns = Array.from({ length: width }, (_, i) => (head[i]?.trim() ? head[i]!.trim() : `Column ${i + 1}`));
-    return ok({ columns, sample: rows.slice(hasHeader ? 1 : 0, (hasHeader ? 1 : 0) + 5), rowCount: Math.max(0, rows.length - (hasHeader ? 1 : 0)) });
+    const data = hasHeader ? rows.slice(start + 1) : rows;
+    const guess = guessColumns(columns, data.slice(0, 20));
+    return ok({ columns, sample: data.slice(0, 5), rowCount: data.length, guess, dates: detectDateFormat(data.slice(0, 500).map((r) => r[guess.date] ?? '')) });
   }
 
   /** The mapping used last time for this account, so the next import is one tap. */
@@ -120,24 +138,25 @@ export function importUseCases(ctx: VaultContext) {
     if (!account) return err(notFound('account'));
     if (account.archivedAt) return err(invariant('account.archived', `${account.name} is archived. Unarchive it to import.`));
     const all = readCsv(v.fileText);
-    const data = v.mapping.hasHeader ? all.slice(1) : all;
+    const start = v.mapping.hasHeader ? headerIndex(all) : 0;
+    const data = v.mapping.hasHeader ? all.slice(start + 1) : all;
     if (!data.length) return err(validationError({ file: 'The file has no rows.' }, 'The file has no rows.'));
     if (data.length > MAX_ROWS) return err(validationError({ file: `The file has more than ${MAX_ROWS} rows.` }, `The file has more than ${MAX_ROWS} rows. Export a shorter period.`));
-    const width = Math.max(...all.slice(0, 50).map((row) => row.length));
+    const width = Math.max(...all.slice(start, start + 50).map((row) => row.length));
     const m = v.mapping;
     const used = [m.date, m.description, m.reference, m.balance, ...(m.amount.kind === 'split' ? [m.amount.debit, m.amount.credit] : m.amount.kind === 'dr_cr' ? [m.amount.column, m.amount.typeColumn] : [m.amount.column])];
     if (used.some((c) => c !== null && c >= width)) return err(validationError({ mapping: 'A mapped column does not exist in this file.' }, 'A mapped column does not exist in this file. Check the column mapping.'));
 
     const sha = sha256Hex(v.fileText);
     const previous = await r.imports.committedWithFile(account.id, sha);
-    const offset = m.hasHeader ? 2 : 1;
+    const offset = m.hasHeader ? start + 2 : 1;
     const parsed = data.map((cells, i) => parseRow(cells, i + offset, m, v.dateFormat as DateFormat));
     const errors: PreviewRow[] = [];
     const good: { row: ParsedRow; key: string }[] = [];
     const seen = new Map<string, number>();
     for (const p of parsed) {
       if (isRowError(p)) {
-        errors.push({ rowNumber: p.rowNumber, kind: 'error', defaultAction: null, localDate: null, amount: null, direction: null, description: p.raw.slice(0, 120), reference: null, error: p.error, match: null });
+        errors.push({ rowNumber: p.rowNumber, kind: 'error', defaultAction: null, localDate: null, amount: null, direction: null, description: (JSON.parse(p.raw) as string[]).map((c) => c.trim()).filter(Boolean).join(' · ').slice(0, 120), reference: null, error: p.error, match: null });
         continue;
       }
       const base = dedupeMaterial(account.id, p, 0);
@@ -196,17 +215,17 @@ export function importUseCases(ctx: VaultContext) {
   }
 
   /**
-   * Step 3: one unit of work. Every parsed row becomes evidence; transactions are created only for rows the user
+   * Step 3: one unit of work. Every parsed row the user did not skip becomes evidence; transactions are created only for rows the user
    * left on "create" (D-012) and existing ones are linked only by the exact rule. Re-importing the same rows is a no-op.
    */
-  async function commit(input: unknown): Promise<Result<ImportBatch, AppError>> {
+  async function commit(input: unknown): Promise<Result<ImportOutcome, AppError>> {
     const parsed = parseInput(commitInput, input);
     if (!parsed.ok) return parsed;
     const v = parsed.value;
     const createdTxIds: string[] = [];
-    let result: Result<ImportBatch, AppError>;
+    let result: Result<ImportOutcome, AppError>;
     try {
-      result = await uow.run(async (r): Promise<Result<ImportBatch, AppError>> => {
+      result = await uow.run(async (r): Promise<Result<ImportOutcome, AppError>> => {
         const a = await analyse(r, v);
         if (!a.ok) return a;
         const { account } = a.value;
@@ -214,6 +233,9 @@ export function importUseCases(ctx: VaultContext) {
         const tz = clock.tzOffsetMin();
         const [uncategorised, uncategorisedIncome] = await Promise.all([r.categories.findSystem('expense', 'Uncategorised'), r.categories.findSystem('income', 'Uncategorised income')]);
         if (!uncategorised || !uncategorisedIncome) throw new Error('System categories missing');
+        const categories = await r.categories.list({});
+        const memory = await makeMerchantMemory(r, clock).merchantMemoryForMany(a.value.rows.map((x) => x.parsed.description));
+        let uncategorisedCount = 0;
         const s = v.statement ?? null;
         const closing = s?.closingBalance != null ? openingBalanceFromInput(account.kind, assertPaise(s.closingBalance)) : null;
         const summary = summarise(a.value);
@@ -230,6 +252,9 @@ export function importUseCases(ctx: VaultContext) {
         for (const x of a.value.rows) {
           const p = x.parsed;
           if (x.preview.kind === 'already_imported') continue;
+          const action = v.actions[String(p.rowNumber)] ?? x.preview.defaultAction ?? 'review';
+          // Nothing is kept of a skipped row, so importing the file again offers it again.
+          if (x.preview.kind !== 'auto_link' && action === 'skip') continue;
           const evidence: Evidence = {
             id: ids.uuid(), source: 'csv_import', dedupeKey: x.key, importBatchId: batch.id, rowNumber: p.rowNumber, rawText: p.raw, receivedAt: now,
             localDate: p.localDate, amount: p.amount, direction: p.direction, reference: p.reference, merchant: p.description, balance: p.balance,
@@ -241,17 +266,24 @@ export function importUseCases(ctx: VaultContext) {
             batch.linkedCount++;
             continue;
           }
-          const action = v.actions[String(p.rowNumber)] ?? x.preview.defaultAction ?? 'review';
-          if (action === 'skip') {
-            await r.imports.insertEvidence({ ...evidence, state: 'ignored' }, now);
-          } else if (action === 'create') {
-            const type = p.direction === 'debit' ? 'expense' : 'income';
+          if (action === 'create') {
+            // Card bills, cash and refunds are not spending or income (FINANCIAL_RULES §5.1): they move the balance and wait to be sorted.
+            // So does a merchant remembered as something else; the user's last choice, then a known name, files the rest.
+            const incoming = p.direction === 'credit';
+            const kind = incoming ? 'income' : 'expense';
+            const found = memory[merchantKeyOf(p.description) ?? ''];
+            const known = found && (incoming || FITS.debit.includes(found.targetType)) ? found : null;
+            const own = looksLikeOwnMoney(p.description, account.kind, p.direction) || (!!known && known.targetType !== kind);
+            const type = !own ? kind : incoming ? 'unclassified_incoming' : 'unclassified_outgoing';
+            const guess = guessCategoryName(payeeOf(p.description), incoming);
+            const filedAs = own ? null : known?.categoryId ?? categories.find((c) => c.kind === kind && c.name === guess)?.id ?? (incoming ? uncategorisedIncome : uncategorised).id;
+            if (filedAs === uncategorised.id || filedAs === uncategorisedIncome.id) uncategorisedCount++;
             const built = buildLedgerEntries({ type, amount: p.amount, account });
             if (!built.ok) throw new Abort(built.error); // returning would commit the rows written so far
             const tx: Transaction = {
               id: ids.uuid(), type, status: 'completed', amount: p.amount, occurredAt: noonOf(p.localDate, tz), tzOffsetMin: tz, localDate: p.localDate,
-              description: p.description, categoryId: type === 'expense' ? uncategorised.id : uncategorisedIncome.id, notes: null, reference: p.reference,
-              refundOfId: null, parentId: null, adjustmentReason: null, source: 'csv_import', importBatchId: batch.id, needsReview: false, deletedAt: null,
+              description: p.description, categoryId: filedAs, notes: null, reference: p.reference,
+              refundOfId: null, parentId: null, adjustmentReason: null, source: 'csv_import', importBatchId: batch.id, needsReview: own, deletedAt: null,
               deletedReason: null, createdAt: now, updatedAt: now,
             };
             await r.transactions.insert(tx, built.value.map((e) => ({ ...e, id: ids.uuid(), transactionId: tx.id })));
@@ -270,7 +302,7 @@ export function importUseCases(ctx: VaultContext) {
         if (closing !== null && batch.statementPeriodEnd && batch.statementPeriodEnd >= account.openingBalanceDate)
           await recordReconciliation(r, ctx, { account, statementDate: batch.statementPeriodEnd, statementBalance: closing, importBatchId: batch.id, note: `Statement ${batch.fileName}` });
         await r.collection.recordEvent('csv_import', { ok: true }, now);
-        return ok(batch);
+        return ok({ ...batch, uncategorisedCount });
       });
     } catch (e) {
       if (e instanceof Abort) return err(e.error);

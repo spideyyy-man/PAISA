@@ -163,9 +163,10 @@ class NotificationSpoolTest {
     assertTrue(wrongKeyStore.readAll("user-asha").isEmpty())
 
     // Acknowledging rewrites the queue, but the unreadable lines are quarantined, never destroyed
-    assertEquals(1, store.health("user-asha")["pending"])
+    assertEquals(3, store.health("user-asha")["pending"]) // counted without decrypting, so all three lines
     store.acknowledge("user-asha", listOf(recovered[0]["eventId"] as String))
     assertFalse(encFile.exists())
+    assertEquals(0, store.health("user-asha")["pending"])
     val quarantine = File(dir, encFile.name + ".quarantine")
     assertEquals(2, quarantine.readLines(Charsets.UTF_8).count { it.isNotBlank() })
     assertEquals(2, store.health("user-asha")["quarantined"])
@@ -277,11 +278,157 @@ class NotificationSpoolTest {
     assertEquals(1, store.readAll("user-b").size)
   }
 
+  private fun NotificationSpoolStore.paid(rupees: Int, at: Long = 1795152000000L + rupees, pkg: String = "com.phonepe.app") =
+    append(pkg, "Paid", "Paid Rs. $rupees to Shop", at)
+
+  @Test
+  fun aRepostedAlertIsNotCaughtAgainAfterItLeftTheQueue() {
+    val dir = tmp.newFolder("spool-seen")
+    val store = NotificationSpoolStore(dir) { testKey() }
+    store.setOwnerUserId("user-a")
+    assertTrue(store.paid(10))
+    val id = store.readAll("user-a")[0]["eventId"] as String
+    store.acknowledge("user-a", listOf(id))
+    assertFalse(store.paid(10))
+    assertTrue(store.readAll("user-a").isEmpty())
+    // Once something is remembered, an app update no longer hides older alerts.
+    assertTrue(store.captureSince(Long.MAX_VALUE) < Long.MAX_VALUE)
+
+    store.purgeOwner("user-a")
+    assertEquals(listOf(NotificationSpoolStore.OWNER_FILE), dir.list()!!.toList())
+    assertTrue(store.paid(10))
+  }
+
+  @Test
+  fun aCrossedPaymentsSecondNoticeIsNotCaughtWhenItIsRepostedLater() {
+    val store = NotificationSpoolStore(tmp.newFolder("spool-crossed")) { testKey() }
+    val id = NotificationSpool.computeEventId("com.phonepe.app", 1795152000010L, "Paid", "Paid Rs. 10 to Shop")
+    store.remember(id) // capture is off: nothing to remember it for
+    store.setOwnerUserId("user-a")
+    store.remember(id)
+    assertFalse(store.paid(10))
+    assertTrue(store.paid(20))
+    assertEquals(1, store.readAll("user-a").size)
+  }
+
+  @Test
+  fun aQueueLeftByTheOldVersionIsStillReadAndNotCaughtTwice() {
+    val dir = tmp.newFolder("spool-upgrade")
+    val store = NotificationSpoolStore(dir) { testKey() }
+    store.setOwnerUserId("user-a")
+    assertTrue(store.paid(10))
+    File(dir, store.spoolFileFor("user-a").name + ".seen").delete() // the old version kept no such file
+    assertEquals(Long.MAX_VALUE, store.captureSince(Long.MAX_VALUE))
+    assertFalse(store.paid(10))
+    assertTrue(store.paid(20))
+    assertEquals(2, store.readAll("user-a").size)
+  }
+
+  @Test
+  fun appendingAndCountingNeverDecryptTheQueueAndSurvivesAHalfWrittenLine() {
+    val dir = tmp.newFolder("spool-append")
+    var keyUses = 0
+    val store = NotificationSpoolStore(dir) { keyUses++; testKey() }
+    store.setOwnerUserId("user-a")
+    for (i in 1..100) assertTrue(store.paid(i))
+    assertEquals(100, store.health("user-a")["pending"])
+    assertEquals(100, keyUses)
+
+    val file = store.spoolFileFor("user-a")
+    file.appendText("v1:00ff") // power lost while writing
+    assertTrue(store.paid(101))
+    assertEquals(101, store.readAll("user-a").size)
+  }
+
+  @Test
+  fun aSourceSwitchedOffIsNotStored() {
+    val dir = tmp.newFolder("spool-sources")
+    val store = NotificationSpoolStore(dir) { testKey() }
+    store.setOwnerUserId("user-a")
+    val sms = NotificationSpool.SMS_PREFIX + "AX-HDFCBK"
+    assertTrue(store.paid(1)) // never set: both on, as before the update
+    store.setCaptureSources(sms = true, notification = false)
+    assertFalse(store.paid(2))
+    assertTrue(store.paid(3, pkg = sms))
+    store.setCaptureSources(sms = false, notification = false)
+    assertFalse(store.paid(4, pkg = sms))
+    store.setCaptureSources(sms = false, notification = true)
+    assertTrue(store.paid(5))
+    assertEquals(3, store.readAll("user-a").size)
+  }
+
+  @Test
+  fun aStaleKeyIsFetchedOnceMoreAndARealFailureIsCounted() {
+    val dir = tmp.newFolder("spool-key")
+    var stale = true
+    val store = NotificationSpoolStore(dir, forgetKey = { stale = false }) { check(!stale) { "stale" }; testKey() }
+    store.setOwnerUserId("user-a")
+    assertTrue(store.paid(1))
+    assertEquals(0, store.health("user-a")["failed"])
+
+    val broken = NotificationSpoolStore(dir) { throw IllegalStateException("no key") }
+    assertFalse(broken.paid(2))
+    assertEquals(1, store.health("user-a")["failed"])
+    assertTrue(store.paid(2)) // not remembered as caught
+  }
+
+  @Test
+  fun clearingTheLossCountersKeepsTheQueueAndTheQuarantine() {
+    val dir = tmp.newFolder("spool-clear")
+    val store = NotificationSpoolStore(dir, maxLines = 1) { testKey() }
+    store.setOwnerUserId("user-a")
+    assertTrue(store.paid(1))
+    NotificationSpoolStore(dir) { testKey(99) }.acknowledge("user-a", listOf("nothing-matches")) // sets the line aside
+    assertTrue(store.paid(2))
+    assertFalse(store.paid(3)) // full
+    assertFalse(NotificationSpoolStore(dir) { throw IllegalStateException("no key") }.paid(4))
+    assertEquals(mapOf("pending" to 1, "quarantined" to 1, "overflowDropped" to 1, "failed" to 1), store.health("user-a"))
+
+    store.clearLossCounters("user-a")
+    assertEquals(mapOf("pending" to 1, "quarantined" to 1, "overflowDropped" to 0, "failed" to 0), store.health("user-a"))
+  }
+
+  @Test
+  fun picksTheTextOfAnAlert() {
+    assertEquals("big", NotificationSpool.pickBody("big", "text", emptyList(), "title"))
+    assertEquals("text", NotificationSpool.pickBody("", "text", listOf("line"), "title"))
+    assertEquals("last", NotificationSpool.pickBody(null, null, listOf("first", "last"), "title"))
+    assertEquals("₹500 received from Asha", NotificationSpool.pickBody(null, "", emptyList(), "₹500 received from Asha"))
+    assertNull(NotificationSpool.pickBody(null, null, emptyList(), null))
+  }
+
+  @Test
+  fun currentBankAndPaymentAppsAreHeard() {
+    for (pkg in listOf("com.hdfcbank.android.now", "com.snapwork.hdfc", "com.dreamplug.androidapp", "com.canarabank.mobility")) {
+      assertTrue(pkg, NotificationSpool.shouldCapture(pkg, null, "Rs.500 debited from A/c XX1122"))
+    }
+  }
+
   @Test
   fun neverShareFootersDoNotHideBankAlertsButOtpsStayBlocked() {
     val sms = NotificationSpool.SMS_PREFIX + "AX-HDFCBK"
     assertTrue(NotificationSpool.shouldCapture(sms, null, "Rs.500.00 debited from A/c XX1122. Do not share OTP with anyone."))
     assertTrue(NotificationSpool.shouldCapture(sms, null, "INR 90 credited to A/c XX1122. Never share your PIN, CVV or OTP with anyone."))
+    assertTrue(NotificationSpool.shouldCapture(sms, null, "Rs.500 debited from A/c XX1122. Bank never asks for OTP, PIN or CVV."))
+    assertTrue(NotificationSpool.shouldCapture(sms, null, "Rs.500 debited from A/c XX1122. Never enter UPI PIN to receive money."))
+    assertTrue(NotificationSpool.shouldCapture(sms, null, "Rs.500 debited from A/c XX1122. Do not share your card details with anyone."))
+    for (done in listOf(
+      "Alert: Rs 750 charged on your Card XX1234 at UBER. Never share your OTP or CVV.",
+      "Txn of INR 500 done at BIG BAZAAR using HDFC Card XX1234. Do not share OTP with anyone.",
+      "Payment of Rs 499 to NETFLIX was successful. Never share your UPI PIN.",
+      "Rs 500 reversed to your A/c XX1234. Do not share OTP.",
+      "Rs 500 sent to Ravi, never share your OTP.",
+    )) assertTrue(done, NotificationSpool.shouldCapture(sms, null, done))
+    for (code in listOf(
+      "OTP has been sent to your registered mobile number for payment of Rs 500 to Amazon.",
+      "OTP sent for your txn of Rs 500 at AMAZON on Card XX1234. 482913 is the code.",
+      "OTP needed for txn of Rs 500 made at AMAZON on Card XX1234. 482913 is the code.",
+      "Rs 500 paid at AMAZON needs an OTP. 482913 is your verification code.",
+      "OTP verification successful for payment of Rs 500 to Amazon.",
+      "OTP for your payment of Rs 500 at AMAZON on Card XX1234 has been sent to your mobile number.",
+      "OTP for payment of Rs.500 to Amazon sent to your registered mobile number.",
+      "Your OTP for txn of Rs 500.00 at AMAZON has been sent to your registered mobile.",
+    )) assertFalse(code, NotificationSpool.shouldCapture(sms, null, code))
     assertFalse(NotificationSpool.shouldCapture(sms, null, "OTP 839201 for Rs.500 to be debited. Do not share OTP with anyone."))
     assertFalse(NotificationSpool.shouldCapture(sms, null, "Rs.500 will be debited. Do not share OTP 839201 with anyone."))
     assertFalse(NotificationSpool.shouldCapture(sms, null, "Use 839201 to approve. Rs.500 will be debited. Do not share OTP with anyone."))
@@ -293,6 +440,10 @@ class NotificationSpoolTest {
   fun whatsappNeedsAnAmountNextToTheCurrency() {
     assertFalse(NotificationSpool.shouldCapture("com.whatsapp", "Ravi", "I sent the photos, did you get them?"))
     assertFalse(NotificationSpool.shouldCapture("com.whatsapp", "Ravi", "hours of fun, paid in full"))
+    assertFalse(NotificationSpool.shouldCapture("com.whatsapp", "Ravi", "bro I paid Rs 500 for dinner, send me your share"))
+    for (chat in listOf("Rs 500 received thanks bro", "₹500 sent, please check", "₹500 to be returned tomorrow", "₹500 sent to  you", "₹500 sent to your gpay")) {
+      assertFalse(chat, NotificationSpool.shouldCapture("com.whatsapp", "Rahul", chat))
+    }
     assertTrue(NotificationSpool.shouldCapture("com.whatsapp", "Ravi", "You received ₹250 from Ravi"))
     assertTrue(NotificationSpool.shouldCapture("com.whatsapp", "WhatsApp Pay", "Rs. 1,000 sent to Meena"))
   }
@@ -302,6 +453,8 @@ class NotificationSpoolTest {
     assertTrue(NotificationSpool.isBankSmsSender("AX-HDFCBK"))
     assertTrue(NotificationSpool.isBankSmsSender("vm-sbiinb-s"))
     assertTrue(NotificationSpool.isBankSmsSender("ICICIB"))
+    assertTrue(NotificationSpool.isBankSmsSender("AX-UCOBNK"))
+    assertTrue(NotificationSpool.isBankSmsSender("VM-ONECRD-S"))
     assertFalse(NotificationSpool.isBankSmsSender("+919876543210")) // personal number
     assertFalse(NotificationSpool.isBankSmsSender("AX-HDFCBK-P")) // promotion
     assertFalse(NotificationSpool.isBankSmsSender("AX-SWIGGY"))

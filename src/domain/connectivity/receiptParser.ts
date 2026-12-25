@@ -1,9 +1,9 @@
 import { isLocalDate, type LocalDate } from '../dates/localDate';
 import { parsePaise, type Paise } from '../money/paise';
-import { normalizeReference, type TxStatus } from '../transactions/transaction';
-import { PAID_YOU_RE } from './observationParsers';
+import type { TxStatus } from '../transactions/transaction';
+import { bareAmount, extractLast4, extractMerchant, extractReference, PAID_YOU_RE, statusText } from './observationParsers';
 
-export const RECEIPT_PARSER_VERSION = 'receipt-3';
+export const RECEIPT_PARSER_VERSION = 'receipt-4';
 export const MAX_SHARE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 export const ALLOWED_SHARE_MIME_TYPES = [
@@ -57,8 +57,6 @@ export type ParsedReceipt = {
   parserVersion: string;
 };
 
-const UTR_RE =
-  /(?:utr|upi\s*(?:transaction\s*)?id|upi\s*ref(?:\s*no\.?)?|ref(?:\s*no\.?)?|rrn|transaction\s*id|txn\s*id)[:\s#-]*([a-z0-9]{8,24})/i;
 const MASK_REF_SPAN_RE =
   /\b(?:utr|upi\s*(?:transaction\s*)?id|upi\s*ref(?:\s*no\.?)?|ref(?:\s*no\.?)?|rrn|transaction\s*id|txn\s*id|order\s*id|invoice\s*no\.?)\s*[:#-]*\s*[a-z0-9-]{6,28}\b/gi;
 const MASK_BAL_SPAN_RE =
@@ -76,21 +74,29 @@ const CURRENCY_CANDIDATE_RE =
 const PAYMENT_VERB_ANCHOR_RE =
   /\b(?:total\s+paid|amount\s+paid|payment\s+of|paid|received|debited|credited|sent|amount|total|transferred)\b/i;
 const SUB_FEE_ANCHOR_RE =
-  /\b(?:convenience\s*fee|platform\s*fee|processing\s*fee|gst|tax|taxes|charges|surcharge)\b/i;
-
-const LAST4_RE = /(?:a\/c|acct|account|bank|xx|\*\*|x+)\s*[x*\-\s]*(\d{4})\b/i;
-const ISO_DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
-// Two-digit years must not be followed by ':' so that "15 Nov 10:30" is not read as 2010.
-const DMY_DATE_RE = /\b(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2})(?![\d:])/;
+  /\b(?:convenience\s*fee|platform\s*fee|processing\s*fee|(?:[csi]|ut)?gst|tax|taxes|charges|surcharge)\b/i;
 
 const MONTHS: Record<string, string> = {
   jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
   jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
 };
-const TEXT_DATE_RE = /\b(\d{1,2})(?:st|nd|rd|th)?[\s-]+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s,'-]+(\d{4}|\d{2})(?![\d:])/i;
-const MONTH_FIRST_DATE_RE = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i;
+const MONTH =
+  '(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const DAY = String.raw`(\d{1,2})(?:st|nd|rd|th)?`;
+const ISO_DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})\b/g;
+// Two-digit years must not be a clock time, so that "15 Nov 10:30" and "15 Nov, 10 AM" are not read as 2010.
+const TEXT_DATE_RE = new RegExp(String.raw`\b${DAY}[\s-]*${MONTH}[\s,.'-]*(\d{4}|\d{2})(?![\d:.]|\s*[ap]m\b)`, 'gi');
+const MONTH_FIRST_DATE_RE = new RegExp(String.raw`\b${MONTH}\.?\s+${DAY},?\s+(\d{4})\b`, 'gi');
+const DMY_DATE_RE = /\b(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2})(?![\d:])/g;
+const DAY_MONTH_RE = new RegExp(String.raw`\b${DAY}[\s-]*${MONTH}\b`, 'gi');
+const MONTH_DAY_RE = new RegExp(String.raw`\b${MONTH}\.?\s+${DAY}\b(?!:)`, 'gi');
 
-const fullYear = (y: string) => (y.length === 2 ? `20${y}` : y);
+/** A real calendar date from its parts, or null. */
+function dateOf(year: string, month: string, day: string): LocalDate | null {
+  const m = MONTHS[month.slice(0, 3).toLowerCase()] ?? month.padStart(2, '0');
+  const candidate = `${year.length === 2 ? `20${year}` : year}-${m}-${day.padStart(2, '0')}`;
+  return isLocalDate(candidate) ? candidate : null;
+}
 
 function maskKeepNewlines(input: string, re: RegExp): string {
   return input.replace(re, (m) => m.replace(/[^\r\n]/g, ' '));
@@ -113,28 +119,26 @@ function stripPromoClauses(text: string): string {
   return maskKeepNewlines(clauseCleaned, MASK_INLINE_PROMO_RE);
 }
 
-function extractDate(text: string): LocalDate | null {
-  const iso = ISO_DATE_RE.exec(text);
-  if (iso?.[1] && isLocalDate(iso[1])) return iso[1];
+/** When it was paid. A due, expiry or renewal date is used only when the text has no other. */
+const extractDate = (text: string, today?: LocalDate): LocalDate | null =>
+  firstDate(text.replace(/\b(?:due|valid|expir\w*|next|renew\w*)\b[^\n]*/gi, ' '), today) ?? firstDate(text, today);
 
-  const txt = TEXT_DATE_RE.exec(text);
-  if (txt?.[1] && txt[2] && txt[3]) {
-    const d = txt[1].padStart(2, '0');
-    const m = MONTHS[txt[2].toLowerCase()];
-    const candidate = `${fullYear(txt[3])}-${m}-${d}`;
-    if (isLocalDate(candidate)) return candidate;
-  }
-
-  const monthFirst = MONTH_FIRST_DATE_RE.exec(text);
-  if (monthFirst?.[1] && monthFirst[2] && monthFirst[3]) {
-    const candidate = `${monthFirst[3]}-${MONTHS[monthFirst[1].toLowerCase()]}-${monthFirst[2].padStart(2, '0')}`;
-    if (isLocalDate(candidate)) return candidate;
-  }
-
-  const dmy = DMY_DATE_RE.exec(text);
-  if (dmy?.[1] && dmy[3] && dmy[4]) {
-    const candidate = `${fullYear(dmy[4])}-${dmy[3].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
-    if (isLocalDate(candidate)) return candidate;
+/** The first date that is not after `today`. */
+function firstDate(text: string, today?: LocalDate): LocalDate | null {
+  const dates = [
+    ...[...text.matchAll(ISO_DATE_RE)].map((m) => dateOf(m[1]!, m[2]!, m[3]!)),
+    ...[...text.matchAll(TEXT_DATE_RE)].map((m) => dateOf(m[3]!, m[2]!, m[1]!)),
+    ...[...text.matchAll(MONTH_FIRST_DATE_RE)].map((m) => dateOf(m[3]!, m[1]!, m[2]!)),
+    ...[...text.matchAll(DMY_DATE_RE)].map((m) => dateOf(m[4]!, m[3]!, m[1]!)),
+  ];
+  const full = dates.find((d) => d && (!today || d <= today));
+  if (full || !today) return full ?? null;
+  // "10:30 AM, 15 Nov": no year, so the latest such day that has already happened.
+  const year = Number(today.slice(0, 4));
+  const parts = [...[...text.matchAll(DAY_MONTH_RE)].map((m) => [m[2]!, m[1]!]), ...[...text.matchAll(MONTH_DAY_RE)].map((m) => [m[1]!, m[2]!])];
+  for (const [month, day] of parts) {
+    const past = [year, year - 1].map((y) => dateOf(String(y), month!, day!)).find((d) => d && d <= today);
+    if (past) return past;
   }
   return null;
 }
@@ -196,7 +200,9 @@ function scanReceiptAmounts(promoCleanedText: string): { amountPaise: Paise | nu
   const ambiguousAmount = distinctAmounts.size >= 2;
 
   positiveCandidates.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.order - b.order));
-  const amountPaise = positiveCandidates[0]?.paise ?? null;
+  // Only an amount beside a fee word ("Paid ₹500 for Tax 2026"), or one with no currency at all.
+  const fees = new Set(candidates.map((c) => c.paise));
+  const amountPaise = positiveCandidates[0]?.paise ?? (fees.size === 1 ? candidates[0]!.paise : candidates.length ? null : bareAmount(masked));
   return { amountPaise, ambiguousAmount };
 }
 
@@ -220,6 +226,14 @@ function clauseHasAmount(clause: string, amount: Paise): boolean {
   return false;
 }
 
+/** "To BLUE TOKAI" or "From PRIYA" at the start of a line. Both, or neither, say nothing. */
+function toOrFrom(text: string): 'debit' | 'credit' | null {
+  const to = /^\s*to\b/im.test(text);
+  return to === /^\s*from\b/im.test(text) ? null : to ? 'debit' : 'credit';
+}
+/** "From HDFC Bank 1234" is the user's own side, not the other party. */
+const OWN_SIDE_RE = /^\s*(?:to|from)\b.*(?:\b(?:bank|a\/c|account|wallet)\b|x{2,}\d|\*{2,})/im;
+
 /**
  * Direction of the primary payment, or null when it cannot be told apart. Reward/cashback clauses only
  * decide when nothing else does (a pure cashback receipt); when both directions remain, the clause that
@@ -236,46 +250,56 @@ function detectDirection(text: string, promoStripped: string, amount: Paise | nu
     const credit = list.some((c) => sign(c).credit);
     return debit === credit ? (debit ? 'both' : 'none') : debit ? 'debit' : 'credit';
   };
+  // The heading above the amount ("To BLUE TOKAI", then "₹500") says which way it went.
+  const heading = toOrFrom(text.slice(0, Math.max(0, text.search(/(?:₹|\brs\.?|\binr)\s*\d/i))));
   const main = pick(primary);
-  if (main === 'debit' || main === 'credit') return main;
+  if (main === 'debit' || main === 'credit') {
+    // A note such as "Refund for tickets" must not turn a payment round: when only the note says so, the user chooses.
+    const noteOnly = heading && heading !== main && (amount === null || pick(primary.filter((c) => clauseHasAmount(c, amount))) !== main);
+    return noteOnly ? null : main;
+  }
   if (main === 'both') {
     if (amount === null) return null;
     const own = pick(primary.filter((c) => clauseHasAmount(c, amount)));
     return own === 'debit' || own === 'credit' ? own : null;
   }
   const rewardOnly = pick(clausesOf(promoStripped));
-  return rewardOnly === 'debit' || rewardOnly === 'credit' ? rewardOnly : null;
+  if (rewardOnly !== 'none') return rewardOnly === 'both' ? null : rewardOnly;
+  // No paid/received word at all: the heading, or a lone To or From line further down.
+  return heading ?? (OWN_SIDE_RE.test(text) ? null : toOrFrom(text));
 }
 
-/** Deterministic parser for shared payment receipt text or OCR output. */
-export function parseReceiptText(rawText: string): ParsedReceipt {
+/** Deterministic parser for shared payment receipt text or OCR output. With `today`, later dates are skipped and a missing year is filled in. */
+export function parseReceiptText(rawText: string, today?: LocalDate): ParsedReceipt {
   const text = rawText.replace(/[\u00A0\u202F]/g, ' ').trim();
 
-  const utrMatch = UTR_RE.exec(text);
-  const reference = normalizeReference(utrMatch?.[1]);
-  const last4Match = LAST4_RE.exec(text);
-  const accountHintLast4 = last4Match?.[1] ?? null;
-  const localDate = extractDate(text);
+  const reference = extractReference(text);
+  const localDate = extractDate(text, today);
   const paymentAppName = detectAppName(text);
 
-  const merchantMatch =
-    /\b(?:to|paid to|from)\s+([A-Za-z0-9][A-Za-z0-9 &._'-]{1,65}?)(?:\n|\r|\s+(?:on|via|upi|utr|ref|at|failed|declined|pending|₹|rs\b|inr\b)|[.,;]|$)/i.exec(
-      text,
-    );
-  const merchant = merchantMatch?.[1]?.trim().slice(0, 60) ?? null;
-
   const promoStripped = stripPromoClauses(text);
-  const { amountPaise, ambiguousAmount } = scanReceiptAmounts(promoStripped);
+  // "You received ₹20 cashback" under the payment is not a second amount to choose from, unless it is all there is.
+  const withoutRewards = promoStripped
+    .split(/([\r\n!?;]+|(?<!\brs)\.\s+)/i)
+    .map((c) => (REWARD_CLAUSE_RE.test(c) && !DEBIT_WORD_RE.test(c) ? c.replace(/[^\r\n]/g, ' ') : c))
+    .join('');
+  const main = scanReceiptAmounts(withoutRewards);
+  const { amountPaise, ambiguousAmount } = main.amountPaise ? main : scanReceiptAmounts(promoStripped);
 
-  const direction = detectDirection(text, promoStripped, amountPaise);
+  // What the receipt says happened, without its small print ("in case of failure the amount is refunded").
+  const stated = statusText(text);
+  const direction = detectDirection(stated, stripPromoClauses(stated), amountPaise);
+  const merchant = extractMerchant(text, direction);
+  const accountHintLast4 = extractLast4(text, direction);
 
-  // Failure words are read from the full text (conservative); completion only from non-promo, non-reward clauses.
-  const lowFull = text.toLowerCase();
-  const paymentText = paymentClausesOf(text).join('\n').toLowerCase();
+  // Failure words are read from everything but the small print; completion only from non-promo, non-reward clauses.
+  const paymentText = paymentClausesOf(stated).join('\n');
   let status: TxStatus = 'unknown';
-  if (/\b(failed|failure|declined|unsuccessful|could\s+not\s+be\s+completed|expired)\b/.test(lowFull)) status = 'failed';
-  else if (/\b(reversed|reversal)\b/.test(lowFull)) status = 'reversed';
-  else if (/\b(pending|processing|awaiting|initiated)\b/.test(lowFull)) status = 'pending';
+  // "Plan expired on 12 Nov" is about what was bought, not the payment.
+  const lapsed = /\b(?:payment|request|transaction|link|session)\b(?:(?!\b(?:plan|pack|policy|subscription)\b)[^\n])*\bexpired\b|^\s*expired\s*$/m.test(stated);
+  if (lapsed || /\b(failed|failure|declined|unsuccessful|could\s+not\s+be\s+completed)\b/.test(stated)) status = 'failed';
+  else if (/\b(reversed|reversal)\b/.test(stated)) status = 'reversed';
+  else if (/\b(pending|processing|awaiting|initiated)\b/.test(stated)) status = 'pending';
   else if (/\b(completed|successful|success|paid|received|debited|credited|sent)\b/.test(paymentText)) status = 'completed';
 
   let confidence = 10;

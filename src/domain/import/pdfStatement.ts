@@ -1,4 +1,4 @@
-import { DATE_FORMATS, parseStatementDate, type DateFormat } from './statement';
+import { detectDateFormat, parseStatementDate, type DateFormat } from './statement';
 
 /**
  * Text extracted from a bank/card PDF statement → the five-column table the CSV import already
@@ -41,14 +41,6 @@ function takeTrailingNumbers(line: string): { rest: string; nums: Num[] } {
 const signed = (n: Num) => (n.marker === 'debit' ? -Math.abs(n.paise) : n.paise);
 const fmt = (paise: number) => (paise / 100).toFixed(2);
 
-function pickDateFormat(tokens: string[]): { format: DateFormat; ambiguous: boolean } | null {
-  const fits = DATE_FORMATS.filter((f) => tokens.every((t) => parseStatementDate(t, f) !== null));
-  if (!fits.length) return null;
-  const format = fits[0]!;
-  const ambiguous = (fits.includes('DD/MM/YYYY') && fits.includes('MM/DD/YYYY')) || false;
-  return { format, ambiguous };
-}
-
 export function pdfTextToStatementTable(text: string): PdfStatementTable | null {
   const lines = text.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 
@@ -79,12 +71,12 @@ export function pdfTextToStatementTable(text: string): PdfStatementTable | null 
     if (last && !d && line.length < 90 && !NOISE.test(line) && !MONEY_TAIL.test(line)) last.desc = `${last.desc} ${line}`.trim();
   }
   if (!raws.length) return null;
-  const df = pickDateFormat(raws.map((r) => r.date));
+  const df = detectDateFormat(raws.map((r) => r.date));
   if (!df) return null;
 
   // The running balance only explains a row when read oldest first; some banks print newest first.
   // shortcut: a statement whose rows all share one date is read as oldest first.
-  const newestFirst = parseStatementDate(raws[0]!.date, df.format)! > parseStatementDate(raws.at(-1)!.date, df.format)!;
+  const newestFirst = (parseStatementDate(raws[0]!.date, df.format) ?? '') > (parseStatementDate(raws.at(-1)!.date, df.format) ?? '');
 
   let unresolved = 0;
   const rows = (newestFirst ? [...raws].reverse() : raws).map((r) => {

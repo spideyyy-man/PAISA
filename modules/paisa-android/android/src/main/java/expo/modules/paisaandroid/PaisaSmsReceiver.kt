@@ -11,10 +11,14 @@ class PaisaSmsReceiver : BroadcastReceiver() {
     if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
     val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
     // A long SMS arrives as several parts from one sender.
-    parts.filterNotNull().groupBy { it.originatingAddress ?: "" }.forEach { (sender, msgs) ->
-      if (!NotificationSpool.isBankSmsSender(sender)) return@forEach
-      val body = msgs.joinToString("") { it.messageBody ?: "" }
-      NotificationSpool.append(context.applicationContext, NotificationSpool.SMS_PREFIX + sender, null, body, msgs.first().timestampMillis)
+    val bySender = parts.filterNotNull().groupBy { it.originatingAddress ?: "" }.filterKeys { NotificationSpool.isBankSmsSender(it) }
+    if (bySender.isEmpty()) return
+    val pending = goAsync()
+    NotificationSpool.inBackground(done = { pending.finish() }) {
+      bySender.forEach { (sender, msgs) ->
+        val body = msgs.joinToString("") { it.messageBody ?: "" }
+        NotificationSpool.append(context.applicationContext, NotificationSpool.SMS_PREFIX + sender, null, body, msgs.first().timestampMillis)
+      }
     }
   }
 }

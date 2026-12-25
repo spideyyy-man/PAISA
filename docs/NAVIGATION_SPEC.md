@@ -33,6 +33,7 @@ NavigationContainer (dark theme from tokens)
 - The root renders branches **conditionally** from `useSessionStore().status` (`booting | signedOut | locked | onboarding | signedIn`), following React Navigation's auth-flow pattern.
 - After sign-in no code calls `navigate('Main')`. The state change swaps the tree. As a result the hardware back button can never return to auth screens or show another user's screens.
 - User switch: sign out → stores reset → AuthStack (SignIn pre-filled with the chosen user's masked phone).
+- When someone already uses Paisa on this phone, AuthStack starts at SignIn; its Back arrow opens Welcome.
 
 ## 3. Tab bar
 
@@ -47,10 +48,12 @@ NavigationContainer (dark theme from tokens)
 | Pushed screen | pop |
 | Open sheet/dialog | close it first |
 | Form with unsaved changes | "Discard changes?" dialog |
+| Transactions opened from an Analytics figure | back to Analytics, while that link's filters are on |
 | Tab other than Home | switch to Home |
 | Home | exit app (OS default) |
 | Onboarding step | previous step; on Intro → "Sign out?" dialog |
 | Auth Welcome | exit app |
+| Recovery code on screen | stays, with "Save this code first"; after saving it as a file, continues |
 | While a save is in progress | ignored until the result arrives (prevents a double submit and a half-known state) |
 
 ## 5. Route params (typed in `src/app/navigation/routes.ts`)
@@ -93,7 +96,7 @@ Params carry IDs and filter values only, never entity objects (screens load fres
 | TransactionDetails "Record refund" | tap | AddTransaction `{type:'refund', refundOfId}` |
 | Notification item | tap | its target screen |
 
-Deep navigation into a tab passes params with `navigate('MainTabs', { screen: 'Transactions', params: { filters } })`. The Transactions screen treats incoming params as a **replacement** of its filter state and shows a visible "Filtered: …" chip row with a clear action.
+Deep navigation into a tab passes params with `navigate('MainTabs', { screen: 'Transactions', params: { filters } })` from a tab, and with `popTo` from a pushed screen: in React Navigation 7 `navigate` would open a second copy of the tabs there. The Transactions screen treats incoming params as a **replacement** of its filter state and shows a visible "Filtered: …" chip row with a clear action.
 
 ## 7. Transitions
 

@@ -7,8 +7,10 @@ import { Banner, Button, Card, Checkbox, colors, ListRow, Screen, ScreenHeader, 
 import { pickFile, restoreAsNewUser, restoreMyData } from '../../app/sessionController';
 import { useSession } from '../../app/state/session';
 import { useSubmit } from '../../app/useSubmit';
+import { formatInstant } from '../shared/formatInstant';
+import { BackupFirst } from './BackupFirst';
 
-type NavLike = { canGoBack: () => boolean; goBack: () => void };
+type NavLike = { canGoBack: () => boolean; goBack: () => void; navigate?: (screen: 'Backup') => void };
 
 /** S91 / P-34. Restores an encrypted .paisabackup file either as a new local user (signed out) or replacing the signed-in user's vault. */
 export function RestoreScreen({ navigation }: { navigation?: NavLike } = {}) {
@@ -20,8 +22,11 @@ export function RestoreScreen({ navigation }: { navigation?: NavLike } = {}) {
   const [secret, setSecret] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
   const [remember, setRemember] = useState(false);
   const [confirmedReplace, setConfirmedReplace] = useState(false);
+  /** The file that replaced this user's data. */
+  const [restored, setRestored] = useState<string | null>(null);
 
   const handlePick = async () => {
     setFileError(null);
@@ -54,16 +59,25 @@ export function RestoreScreen({ navigation }: { navigation?: NavLike } = {}) {
       if (Object.keys(errs).length) return err(validationError(errs, errs.confirm));
       return restoreMyData({ password: currentPassword, fileText: file.text, fileName: file.name, secret });
     }
+    if (newPassword !== confirm) return err(validationError({ confirm: 'The passwords do not match.' }));
     return restoreAsNewUser({ fileText: file.text, fileName: file.name, secret, newPassword, rememberMe: remember });
-  }, [confirmedReplace, currentPassword, file, newPassword, remember, secret, vault]);
+  }, [confirm, confirmedReplace, currentPassword, file, newPassword, remember, secret, vault]);
 
-  const { submit, busy, success, fieldErrors, formError } = useSubmit(
+  const { submit, busy, success, fieldErrors, formError, failures } = useSubmit(
     action,
     () => {
-      if (vault && navigation?.canGoBack()) navigation.goBack();
+      if (vault && file) setRestored(file.name);
     },
     150,
   );
+
+  if (restored)
+    return (
+      <Screen footer={<Button label="Done" onPress={() => navigation?.canGoBack() && navigation.goBack()} />}>
+        <ScreenHeader title="Restore from backup" />
+        <Banner tone="success" text={`Your data was restored from ${restored}.`} />
+      </Screen>
+    );
 
   return (
     <Screen
@@ -75,18 +89,19 @@ export function RestoreScreen({ navigation }: { navigation?: NavLike } = {}) {
           onPress={submit}
           loading={busy}
           success={success}
+          failures={failures}
           disabled={!file}
         />
       }
     >
-      <ScreenHeader title="Restore from backup" onBack={navigation?.canGoBack() ? navigation.goBack : undefined} />
+      <ScreenHeader title="Restore from backup" onBack={navigation?.canGoBack() ? () => (busy ? undefined : navigation.goBack()) : undefined} />
       <Text style={[type.body, { color: colors.grey }]}>
         {vault
           ? 'Open a .paisabackup file belonging to your phone number and replace your current data on this phone. Other local users on this phone are never touched.'
           : 'Open an encrypted .paisabackup file to recreate your local space on this phone with a fresh password and recovery code.'}
       </Text>
 
-      <Button label={file ? 'Choose a different backup file' : 'Choose backup file'} variant={file ? 'secondary' : 'primary'} icon="hard-drive-upload" onPress={() => void handlePick()} />
+      <Button label={file ? 'Choose a different backup file' : 'Choose backup file'} variant={file ? 'secondary' : 'primary'} icon="hard-drive-upload" onPress={() => void handlePick()} disabled={busy} />
       {fileError ? <Banner tone="danger" text={fileError} /> : null}
 
       {file ? (
@@ -94,7 +109,7 @@ export function RestoreScreen({ navigation }: { navigation?: NavLike } = {}) {
           <ListRow
             icon="file-text"
             title={file.name}
-            detail={`Created ${new Date(file.createdAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} · App v${file.appVersion}`}
+            detail={`Created ${formatInstant(file.createdAt, true)} · App v${file.appVersion}`}
           />
         </Card>
       ) : null}
@@ -116,8 +131,10 @@ export function RestoreScreen({ navigation }: { navigation?: NavLike } = {}) {
                 tone="warning"
                 text={`Restoring replaces all current accounts and transactions for ${vault.displayName} (${maskPhone(vault.phone)}) on this phone with the contents of this backup.`}
               />
-              <TextField label="Current password on this phone" secure value={currentPassword} onChangeText={setCurrentPassword} error={fieldErrors.password} />
+              <BackupFirst onBackup={() => navigation?.navigate?.('Backup')} />
+              <TextField label="Current password on this phone" secure value={currentPassword} autoComplete="current-password" onChangeText={setCurrentPassword} error={fieldErrors.password} />
               <Checkbox checked={confirmedReplace} onChange={setConfirmedReplace} label="I understand this replaces my current data on this phone" />
+              {fieldErrors.confirm ? <Text style={[type.caption, { color: colors.danger }]}>{fieldErrors.confirm}</Text> : null}
             </>
           ) : (
             <>
@@ -130,6 +147,7 @@ export function RestoreScreen({ navigation }: { navigation?: NavLike } = {}) {
                 error={fieldErrors.newPassword}
                 helper="At least 8 characters, not only digits."
               />
+              <TextField label="Confirm new password" secure value={confirm} onChangeText={setConfirm} autoComplete="new-password" error={fieldErrors.confirm} />
               <Checkbox checked={remember} onChange={setRemember} label="Keep me signed in on this phone" />
             </>
           )}

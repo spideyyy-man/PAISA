@@ -38,6 +38,70 @@ export type AuthDeps = { opener: DatabaseOpener; crypto: CryptoPort; secureStore
 
 const AUTH_FAILED: AppError = { code: 'auth_failed', message: 'Phone number or password is incorrect.' };
 
+/** The registry's key is gone from Android's secure storage; nothing on this phone can open the old data. */
+export class RegistryKeyMissingError extends Error {
+  constructor() {
+    super(
+      'The key that opens Paisa’s data on this phone is gone. This can happen after a phone restore. If you have a backup file, clear Paisa’s storage in Android Settings > Apps, open Paisa and choose Restore from a backup. Clearing storage deletes the locked data.',
+    );
+    this.name = 'RegistryKeyMissingError';
+  }
+}
+
+/** Every problem with a new user's details, by field; empty when they can be used. */
+export function newUserProblems(input: { phone: string; displayName: string; password: string }): Record<string, string> {
+  const phone = normalizePhone(input.phone);
+  const fieldErrors: Record<string, string> = {};
+  const name = input.displayName.trim();
+  if (!name) fieldErrors.displayName = 'Tell us what to call you.';
+  else if (name.length > 40) fieldErrors.displayName = 'Use at most 40 characters.';
+  if (!phone.ok) fieldErrors.phone = phone.error;
+  const pw = passwordProblem(input.password, phone.ok ? phone.value : undefined);
+  if (pw) fieldErrors.password = pw;
+  return fieldErrors;
+}
+
+/** A typing slip in a recovery code, in plain words; null when it could be a real code. */
+function recoveryCodeProblem(input: string): string | null {
+  const code = normalizeRecoveryCode(input);
+  if (!code) return 'Enter your recovery code.';
+  if (code.length !== 26) return `The code has 26 characters. You entered ${code.length}.`;
+  return isWellFormedRecoveryCode(code) ? null : 'The code never contains the letter U or symbols. Check it again.';
+}
+
+/** Every problem with what was typed to recover with a code, by field; empty when it can be tried. */
+export function recoveryProblems(input: { phone: string; recoveryCode: string; newPassword: string }): Record<string, string> {
+  const fieldErrors = newSecretProblems(input);
+  const slip = recoveryCodeProblem(input.recoveryCode);
+  if (slip) fieldErrors.recoveryCode = slip;
+  return fieldErrors;
+}
+
+/** The same for erasing a locked space. */
+export function resetProblems(input: { phone: string; newPassword: string; confirmPhrase: string }): Record<string, string> {
+  const fieldErrors = newSecretProblems(input);
+  if (input.confirmPhrase.trim().toUpperCase() !== 'ERASE') fieldErrors.confirmPhrase = 'Type ERASE to permanently delete the locked data.';
+  return fieldErrors;
+}
+
+function newSecretProblems(input: { phone: string; newPassword: string }): Record<string, string> {
+  const phone = normalizePhone(input.phone);
+  const fieldErrors: Record<string, string> = {};
+  if (!phone.ok) fieldErrors.phone = phone.error;
+  const pw = passwordProblem(input.newPassword, phone.ok ? phone.value : undefined);
+  if (pw) fieldErrors.newPassword = pw;
+  return fieldErrors;
+}
+
+/** Says how long to wait; `otherWay` names another way in, where there is one. */
+function lockedError(tries: string, until: number, now: number, otherWay = ''): AppError {
+  const s = Math.ceil((until - now) / 1000);
+  const minutes = Math.ceil(s / 60);
+  const wait = s < 60 ? `${s} second${s === 1 ? '' : 's'}` : `${minutes} minute${minutes === 1 ? '' : 's'}`;
+  return { code: 'locked_out', until, message: `Too many wrong ${tries}. Try again in ${wait}${otherWay}.` };
+}
+const OR_RECOVERY_CODE = ', or use your recovery code';
+
 /** SECURITY_MODEL §2–§6. Registry-level operations; nothing here reads financial data. */
 export async function createAuthService(deps: AuthDeps) {
   const { opener, crypto, secureStore, clock, ids } = deps;
@@ -57,7 +121,8 @@ export async function createAuthService(deps: AuthDeps) {
   } catch (e) {
     if (generatedFreshRegistryKey) {
       await secureStore.remove(REGISTRY_KEY).catch(() => undefined);
-      throw new Error('Paisa’s Android Keystore key is missing while encrypted local profiles still exist. Existing vault files were preserved untouched.');
+      // Only a key mismatch means old data exists; other failures keep their own message.
+      if (e instanceof Error && e.name === 'WrongDatabaseKeyError') throw new RegistryKeyMissingError();
     }
     throw e;
   }
@@ -65,6 +130,21 @@ export async function createAuthService(deps: AuthDeps) {
   const users = new SqlUserRepository(registry);
   const sessions = new SqlSessionRepository(registry);
   const device = deviceSettingsRepository(registry);
+
+  /** Users who have not confirmed that they saved their recovery code. Only that fact is kept, never the code. */
+  const unsavedCodes = async () => (await device.get<string[]>('recovery_code_unsaved')) ?? [];
+  async function setCodeUnsaved(userId: string, unsaved: boolean) {
+    const others = (await unsavedCodes()).filter((id) => id !== userId);
+    await device.set('recovery_code_unsaved', unsaved ? [...others, userId] : others, clock.now());
+  }
+
+  /** Wrong recovery codes are counted apart from wrong passwords, so a locked password never blocks the way back in. */
+  type CodeTries = Record<string, { failed: number; until: number | null }>;
+  const codeTries = async () => (await device.get<CodeTries>('recovery_code_tries')) ?? {};
+  async function clearCodeTries(userId: string) {
+    const { [userId]: mine, ...others } = await codeTries();
+    if (mine) await device.set('recovery_code_tries', others, clock.now());
+  }
 
   /** `init`: 'seed' for a brand-new user, a snapshot when the vault is built from a backup. */
   async function openVault(user: LocalUser, dek: Uint8Array, rememberMe: boolean, init?: 'seed' | Snapshot): Promise<VaultHandle> {
@@ -98,15 +178,10 @@ export async function createAuthService(deps: AuthDeps) {
 
   async function createUser(input: { phone: string; displayName: string; password: string; rememberMe: boolean }, init: 'seed' | Snapshot): Promise<Result<{ vault: VaultHandle; recoveryCode: string }, AppError>> {
     const phone = normalizePhone(input.phone);
-    const fieldErrors: Record<string, string> = {};
-    if (!phone.ok) fieldErrors.phone = phone.error;
     const name = input.displayName.trim();
-    if (!name) fieldErrors.displayName = 'Tell us what to call you.';
-    else if (name.length > 40) fieldErrors.displayName = 'Use at most 40 characters.';
-    const pw = passwordProblem(input.password, phone.ok ? phone.value : undefined);
-    if (pw) fieldErrors.password = pw;
+    const fieldErrors = newUserProblems(input);
     if (Object.keys(fieldErrors).length || !phone.ok) return err(validationError(fieldErrors));
-    if (await users.findByPhone(phone.value)) return err(validationError({ phone: 'A local user with this phone number already exists on this device.' }));
+    if (await users.findByPhone(phone.value)) return err(validationError({ phone: 'This number already has a space on this phone. Go back and sign in.' }));
 
     const params = await crypto.calibrate(700);
     const dek = ids.randomBytes(32);
@@ -127,12 +202,14 @@ export async function createAuthService(deps: AuthDeps) {
     let vault: VaultHandle;
     try {
       vault = await openVault(user, dek, input.rememberMe, init);
+      await setCodeUnsaved(user.id, true);
       await users.insert(user);
       await rememberSession(user, dek, input.rememberMe);
     } catch (e) {
       // Never leave a half-created user behind (SECURITY_MODEL §3.5).
       await opener.remove(user.vaultFile).catch(() => undefined);
       await users.delete(user.id).catch(() => undefined);
+      await setCodeUnsaved(user.id, false).catch(() => undefined);
       await secureStore.remove(dekKey(user.id)).catch(() => undefined);
       throw e;
     } finally {
@@ -142,17 +219,18 @@ export async function createAuthService(deps: AuthDeps) {
     return ok({ vault, recoveryCode: formatRecoveryCode(recoveryCode) });
   }
 
-  async function lockedResult(user: LocalUser): Promise<AppError | null> {
+  function lockedResult(user: LocalUser, otherWay?: string): AppError | null {
     const now = clock.now();
-    return user.lockedUntil && user.lockedUntil > now
-      ? { code: 'locked_out', until: user.lockedUntil, message: 'Too many attempts. Try again after the timer ends.' }
-      : null;
+    return user.lockedUntil && user.lockedUntil > now ? lockedError('tries', user.lockedUntil, now, otherWay) : null;
   }
 
-  async function failAttempt(user: LocalUser) {
+  /** Counts a wrong password; returns the lock error when this attempt started a lock. */
+  async function failAttempt(user: LocalUser, otherWay?: string): Promise<AppError | null> {
+    const now = clock.now();
     const attempts = user.failedAttempts + 1;
     const delay = lockoutMs(attempts);
-    await users.recordFailure(user.id, attempts, delay ? clock.now() + delay : null, clock.now());
+    await users.recordFailure(user.id, attempts, delay ? now + delay : null, now);
+    return delay ? lockedError('tries', now + delay, now, otherWay) : null;
   }
 
   async function signIn(input: { phone: string; password: string; rememberMe: boolean }): Promise<Result<VaultHandle, AppError>> {
@@ -163,15 +241,12 @@ export async function createAuthService(deps: AuthDeps) {
       await crypto.argon2id(input.password, DUMMY_SALT, DUMMY_PARAMS); // similar timing for unknown numbers
       return err(AUTH_FAILED);
     }
-    const locked = await lockedResult(user);
+    const locked = lockedResult(user, OR_RECOVERY_CODE);
     if (locked) return err(locked);
     const key = await crypto.argon2id(input.password, user.passwordSalt, user.kdfParams);
     const dek = await crypto.unwrap(key, user.dekWrappedByPassword);
     wipe(key);
-    if (!dek) {
-      await failAttempt(user);
-      return err(AUTH_FAILED);
-    }
+    if (!dek) return err((await failAttempt(user, OR_RECOVERY_CODE)) ?? AUTH_FAILED);
     try {
       await users.recordSuccess(user.id, clock.now());
       await rememberSession(user, dek, input.rememberMe);
@@ -234,22 +309,27 @@ export async function createAuthService(deps: AuthDeps) {
   /** SECURITY_MODEL §6: offline recovery with the recovery code; the same DEK, a new password wrap. */
   async function recoverWithCode(input: { phone: string; recoveryCode: string; newPassword: string; rememberMe: boolean }): Promise<Result<VaultHandle, AppError>> {
     const phone = normalizePhone(input.phone);
-    if (!phone.ok) return err(validationError({ phone: phone.error }));
-    const pw = passwordProblem(input.newPassword, phone.value);
-    if (pw) return err(validationError({ newPassword: pw }));
+    const fieldErrors = recoveryProblems(input);
+    if (Object.keys(fieldErrors).length || !phone.ok) return err(validationError(fieldErrors));
     const user = await users.findByPhone(phone.value);
     const failed: AppError = { code: 'auth_failed', message: 'Phone number or recovery code is incorrect.' };
     if (!user) return err(failed);
-    const locked = await lockedResult(user);
-    if (locked) return err(locked);
+    const now = clock.now();
+    const tries = await codeTries();
+    const mine = tries[user.id];
+    if (mine?.until && mine.until > now) return err(lockedError('codes', mine.until, now));
     const dek = await unwrapWithRecovery(user, input.recoveryCode);
     if (!dek) {
-      await failAttempt(user);
-      return err(failed);
+      const failedCount = (mine?.failed ?? 0) + 1;
+      const delay = lockoutMs(failedCount);
+      const until = delay ? now + delay : null;
+      await device.set('recovery_code_tries', { ...tries, [user.id]: { failed: failedCount, until } }, now);
+      return err(until ? lockedError('codes', until, now) : failed);
     }
     try {
       await rewrapPassword(user, dek, input.newPassword);
       await users.recordSuccess(user.id, clock.now());
+      await clearCodeTries(user.id);
       await rememberSession(user, dek, input.rememberMe);
       return ok(await openVault({ ...user }, dek, input.rememberMe));
     } finally {
@@ -263,7 +343,10 @@ export async function createAuthService(deps: AuthDeps) {
     if (!user) return err({ code: 'not_found', entity: 'user', message: 'User not found.' });
     const pw = passwordProblem(input.newPassword, user.phone);
     if (pw) return err(validationError({ newPassword: pw }));
-    const locked = await lockedResult(user);
+    // An empty field or a mistyped code is a slip, not a wrong attempt.
+    const slip = input.recoveryCode ? recoveryCodeProblem(input.recoveryCode) : input.current ? null : 'Enter your current password or recovery code.';
+    if (slip) return err(validationError({ current: slip }));
+    const locked = lockedResult(user);
     if (locked) return err(locked);
     let dek: Uint8Array | null = null;
     if (input.current) {
@@ -271,10 +354,7 @@ export async function createAuthService(deps: AuthDeps) {
       dek = await crypto.unwrap(key, user.dekWrappedByPassword);
       wipe(key);
     } else if (input.recoveryCode) dek = await unwrapWithRecovery(user, input.recoveryCode);
-    if (!dek) {
-      await failAttempt(user);
-      return err(validationError({ current: 'That password or recovery code is incorrect.' }));
-    }
+    if (!dek) return err((await failAttempt(user)) ?? validationError({ current: 'That password or recovery code is incorrect.' }));
     try {
       await rewrapPassword(user, dek, input.newPassword);
       await users.recordSuccess(user.id, clock.now());
@@ -295,15 +375,12 @@ export async function createAuthService(deps: AuthDeps) {
   async function verifyPassword(userId: string, password: string): Promise<Result<{ user: LocalUser; dek: Uint8Array }, AppError>> {
     const user = await users.findById(userId);
     if (!user) return err({ code: 'not_found', entity: 'user', message: 'User not found.' });
-    const locked = await lockedResult(user);
+    const locked = lockedResult(user);
     if (locked) return err(locked);
     const key = await crypto.argon2id(password, user.passwordSalt, user.kdfParams);
     const dek = await crypto.unwrap(key, user.dekWrappedByPassword);
     wipe(key);
-    if (!dek) {
-      await failAttempt(user);
-      return err(validationError({ password: 'That password is incorrect.' }, 'That password is incorrect.'));
-    }
+    if (!dek) return err((await failAttempt(user)) ?? validationError({ password: 'That password is incorrect.' }, 'That password is incorrect.'));
     return ok({ user, dek });
   }
 
@@ -318,7 +395,9 @@ export async function createAuthService(deps: AuthDeps) {
       const key = await crypto.argon2id(code, salt, user.kdfParams);
       const wrapped = await crypto.wrap(key, dek);
       wipe(key);
+      await setCodeUnsaved(user.id, true);
       await users.updateRecoveryWrap(user.id, salt, wrapped, clock.now());
+      await clearCodeTries(user.id);
       await users.recordSuccess(user.id, clock.now());
       return ok(formatRecoveryCode(code));
     } finally {
@@ -337,6 +416,8 @@ export async function createAuthService(deps: AuthDeps) {
     await secureStore.remove(dekKey(user.id));
     await sessions.revokeAll(user.id, clock.now());
     await users.delete(user.id);
+    await setCodeUnsaved(user.id, false);
+    await clearCodeTries(user.id);
     if ((await device.get<string>('last_user_id')) === user.id) await device.set('last_user_id', null, clock.now());
     return ok(undefined);
   }
@@ -348,16 +429,12 @@ export async function createAuthService(deps: AuthDeps) {
    */
   async function resetForgottenUser(input: { phone: string; newPassword: string; confirmPhrase: string; rememberMe: boolean }): Promise<Result<{ vault: VaultHandle; recoveryCode: string }, AppError>> {
     const phone = normalizePhone(input.phone);
-    const fieldErrors: Record<string, string> = {};
-    if (!phone.ok) fieldErrors.phone = phone.error;
-    const pw = passwordProblem(input.newPassword, phone.ok ? phone.value : undefined);
-    if (pw) fieldErrors.newPassword = pw;
-    if (input.confirmPhrase.trim().toUpperCase() !== 'ERASE') fieldErrors.confirmPhrase = 'Type ERASE to permanently delete the locked data.';
+    const fieldErrors = resetProblems(input);
     if (Object.keys(fieldErrors).length || !phone.ok) return err(validationError(fieldErrors));
 
     const existing = await users.findByPhone(phone.value);
     if (!existing) return err({ code: 'not_found', entity: 'user', message: 'No local account with this phone number exists on this phone.' });
-    const locked = await lockedResult(existing);
+    const locked = lockedResult(existing);
     if (locked) return err(locked);
 
     const params = await crypto.calibrate(700);
@@ -380,6 +457,7 @@ export async function createAuthService(deps: AuthDeps) {
     let vault: VaultHandle;
     try {
       vault = await openVault(freshUser, dek, input.rememberMe, 'seed');
+      await setCodeUnsaved(freshUser.id, true);
       await sessions.revokeAll(existing.id, now);
       await users.delete(existing.id);
       await users.insert(freshUser);
@@ -387,6 +465,7 @@ export async function createAuthService(deps: AuthDeps) {
       await users.recordSuccess(freshUser.id, now);
     } catch (e) {
       await opener.remove(freshUser.vaultFile).catch(() => undefined);
+      await setCodeUnsaved(freshUser.id, false).catch(() => undefined);
       await secureStore.remove(dekKey(freshUser.id)).catch(() => undefined);
       throw e;
     } finally {
@@ -394,6 +473,8 @@ export async function createAuthService(deps: AuthDeps) {
     }
     await secureStore.remove(dekKey(existing.id)).catch(() => undefined);
     await opener.remove(existing.vaultFile).catch(() => undefined);
+    await setCodeUnsaved(existing.id, false).catch(() => undefined);
+    await clearCodeTries(existing.id).catch(() => undefined);
     await device.set('last_user_id', freshUser.id, now);
     return ok({ vault, recoveryCode: formatRecoveryCode(recoveryCode) });
   }
@@ -455,7 +536,7 @@ export async function createAuthService(deps: AuthDeps) {
     const phone = normalizePhone(payload.phone);
     if (!phone.ok) return err({ code: 'storage', message: 'The backup is damaged.' });
     if (await users.findByPhone(phone.value))
-      return err({ code: 'conflict', kind: 'already_exists', message: 'Someone with this phone number already uses Paisa on this phone. Sign in as them and restore from Settings to replace their data.' });
+      return err({ code: 'conflict', kind: 'already_exists', message: 'This backup opens correctly, but this phone number already has a space on this phone. If you can sign in, restore it from Settings > Restore. If you cannot, go to Forgot password > Lost recovery code, erase the locked space, finish or skip setup, then restore this file from Settings > Restore.' });
     const created = await createUser({ phone: payload.phone, displayName: payload.displayName, password: input.newPassword, rememberMe: input.rememberMe }, snapshot);
     if (!created.ok && created.error.code === 'validation' && created.error.fieldErrors.password) return err(validationError({ newPassword: created.error.fieldErrors.password }));
     return created;
@@ -504,6 +585,8 @@ export async function createAuthService(deps: AuthDeps) {
 
   return {
     signUp, signIn, resume, signOut, recoverWithCode, resetForgottenUser, changePassword, updateDisplayName, listUsers, regenerateRecoveryCode, deleteUser,
+    recoveryCodeUnsaved: async (userId: string) => (await unsavedCodes()).includes(userId),
+    markRecoveryCodeSaved: (userId: string) => setCodeUnsaved(userId, false),
     exportBackup, inspectBackup, verifyBackup, restoreAsNewUser, restoreReplace, close: () => registry.close(),
   };
 }

@@ -30,7 +30,7 @@ export const expoDatabaseOpener: DatabaseOpener = {
       }
       await db.execAsync('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
       const fk = await db.getFirstAsync<{ foreign_keys: number }>('PRAGMA foreign_keys');
-      if (fk?.foreign_keys !== 1) throw new DatabaseCorruptionError(fileName, 'SQLite foreign_keys pragma failed to activate.');
+      if (fk?.foreign_keys !== 1) throw new Error('SQLite foreign_keys pragma failed to activate.');
       const qc = await db.getFirstAsync<{ quick_check: string }>('PRAGMA quick_check(1)');
       if (qc && qc.quick_check !== 'ok') throw new DatabaseCorruptionError(fileName);
     } catch (e) {
@@ -56,16 +56,20 @@ export class EncryptionUnavailableError extends Error {
   }
 }
 
+/** The start-up error screen cannot reach Restore, so these spell out the way there. */
+const RESTORE_STEPS =
+  'If you have a backup file, clear Paisa’s storage in Android Settings > Apps, open Paisa and choose Restore from a backup. Clearing storage deletes all Paisa data on this phone.';
+
 export class WrongDatabaseKeyError extends Error {
   constructor(public readonly fileName: string) {
-    super('Encrypted storage could not be unlocked because its key did not match. Restore from an encrypted backup if device keys were cleared.');
+    super(`Paisa’s data on this phone could not be unlocked because its key does not match. ${RESTORE_STEPS}`);
     this.name = 'WrongDatabaseKeyError';
   }
 }
 
 export class DatabaseCorruptionError extends Error {
-  constructor(public readonly fileName: string, detail?: string) {
-    super(detail ?? 'Encrypted storage failed its integrity check. Your data file was preserved untouched; restore from an encrypted backup.');
+  constructor(public readonly fileName: string) {
+    super(`Paisa’s data on this phone is damaged and could not be opened. Nothing was deleted. ${RESTORE_STEPS}`);
     this.name = 'DatabaseCorruptionError';
   }
 }

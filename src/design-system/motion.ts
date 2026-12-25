@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { AccessibilityInfo } from 'react-native';
 import {
   cancelAnimation,
   Easing,
@@ -9,12 +10,18 @@ import {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
+import { create } from 'zustand';
 import { usePreferences } from '../app/state/preferences';
 import { motion } from './tokens';
 
+/** Reanimated reads the OS setting only at launch; this follows changes made while the app runs. */
+const useOsMotion = create<{ off: boolean | null }>(() => ({ off: null }));
+AccessibilityInfo.addEventListener('reduceMotionChanged', (off) => useOsMotion.setState({ off }));
+
 /** OS "remove animations" or the in-app override (App preferences). */
 export function useMotionOff(): boolean {
-  const os = useReducedMotion();
+  const atLaunch = useReducedMotion();
+  const os = useOsMotion((s) => s.off) ?? atLaunch;
   const app = usePreferences((s) => s.reduceMotion);
   return os || app;
 }
@@ -79,7 +86,7 @@ export function useSuccessPop(visible: boolean) {
   const off = useMotionOff();
   const s = useSharedValue(0);
   useEffect(() => {
-    s.set(visible ? (off ? 1 : withSpring(1, { damping: 18, stiffness: 220 })) : 0);
+    s.set(visible ? (off ? 1 : withSpring(1, { mass: 1, damping: 18, stiffness: 220 })) : 0);
   }, [visible, off, s]);
   return useAnimatedStyle(() => ({ opacity: s.value, transform: [{ scale: 0.6 + s.value * 0.4 }] }));
 }

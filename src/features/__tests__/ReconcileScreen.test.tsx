@@ -15,7 +15,7 @@ it('shows balance provenance, review counts and a way to add a missing transacti
   await v.ingestion.ingestObservation({ source: 'share_intent', rawText: 'Paid Rs 50 from A/c XX1111', localDate: '2026-11-19' as LocalDate });
 
   const u = await renderUi(<ReconcileScreen navigation={fakeNavigation().nav} route={{ key: 'Reconcile', name: 'Reconcile', params: { accountId: a.value.id } } as never} />);
-  expect(await screen.findByText(/entered by you, not verified · as of 20 Nov 2026/)).toBeTruthy();
+  expect(await screen.findByText(/entered by you, not verified · as of 1 Nov 2026/)).toBeTruthy();
   expect(screen.getByText(/Last reconciled 18 Nov 2026/)).toBeTruthy();
   expect(screen.getByText('1 unclassified on this account')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Add a missing transaction' })).toBeTruthy();

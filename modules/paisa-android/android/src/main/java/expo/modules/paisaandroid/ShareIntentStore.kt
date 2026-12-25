@@ -21,6 +21,10 @@ object ShareIntentStore {
   private const val PENDING_FILE = "paisa_pending_share.enc"
   private const val IMAGE_PREFIX = "paisa_shared_receipt_"
   private const val GCM_IV_BYTES = 12
+  private const val MAX_TEXT_CHARS = 10_000
+
+  /** The sender did not state the size and the copy ran past the limit. */
+  private class TooLargeException : Exception()
 
   fun handleIntent(context: Context, intent: Intent?) {
     if (intent == null) return
@@ -31,9 +35,11 @@ object ShareIntentStore {
 
     // Some apps attach the receipt as a list, and some send only text whatever type they declare.
     @Suppress("DEPRECATION")
-    val uri: Uri? =
-      if (intent.action == Intent.ACTION_SEND_MULTIPLE) intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.firstOrNull()
-      else intent.getParcelableExtra(Intent.EXTRA_STREAM)
+    val uris: List<Uri> =
+      if (intent.action == Intent.ACTION_SEND_MULTIPLE) intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.filterNotNull().orEmpty()
+      else listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+    val uri = uris.firstOrNull()
+    val count = uris.size.coerceAtLeast(1)
     val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim()
     val mime = uri?.let { context.contentResolver.getType(it)?.takeIf { t -> known(t) } ?: sniff(context, it) } ?: type
     val kind = when {
@@ -44,23 +50,46 @@ object ShareIntentStore {
     }
 
     if (kind == "text") {
-      if (sharedText.isNullOrEmpty()) return
-      val size = sharedText.toByteArray(Charsets.UTF_8).size.toLong()
-      save(context, "text/plain", "text", sharedText.take(10000), null, size)
+      if (uri == null && sharedText.isNullOrEmpty()) return
+      val fileType = uri?.let { context.contentResolver.getType(it) } ?: type
+      val text = sharedText?.takeIf { it.isNotEmpty() } ?: uri?.takeIf { fileType == "text/plain" }?.let { readText(context, it) }
+      // Without text this is a file Paisa cannot read; it is kept so the share screen can say so.
+      val size = text?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
+      save(context, if (text != null) "text/plain" else fileType, "text", text?.take(MAX_TEXT_CHARS), null, size, count)
       return
     }
 
     val size = queryFileSize(context, uri!!)
     if (size != null && size > MAX_FILE_BYTES) {
-      save(context, mime, kind, null, null, size)
+      save(context, mime, kind, null, null, size, count)
       return
     }
     // Kept even when unreadable, so the share screen can say so instead of nothing happening.
-    val copied = copyToPrivate(context, uri)
-    save(context, mime, kind, null, copied, copied?.length() ?: 0)
+    val copied = try {
+      copyToPrivate(context, uri)
+    } catch (_: TooLargeException) {
+      save(context, mime, kind, null, null, MAX_FILE_BYTES + 1, count)
+      return
+    }
+    save(context, mime, kind, null, copied, copied?.length() ?: 0, count)
   }
 
   private fun known(type: String) = type.startsWith("image/") || type == "application/pdf"
+
+  private fun readText(context: Context, uri: Uri): String? = try {
+    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+      val buf = CharArray(MAX_TEXT_CHARS)
+      var filled = 0
+      while (filled < buf.size) {
+        val n = reader.read(buf, filled, buf.size - filled)
+        if (n < 0) break
+        filled += n
+      }
+      String(buf, 0, filled).trim()
+    }
+  } catch (_: Exception) {
+    null
+  }
 
   /** Some apps label a receipt as a generic file; its first bytes say what it is. */
   private fun sniff(context: Context, uri: Uri): String? = try {
@@ -77,7 +106,7 @@ object ShareIntentStore {
     null
   }
 
-  private fun save(context: Context, mimeType: String, kind: String, text: String?, image: File?, size: Long) {
+  private fun save(context: Context, mimeType: String, kind: String, text: String?, image: File?, size: Long, count: Int) {
     try {
       val plain = ByteArrayOutputStream().also { bytes ->
         DataOutputStream(bytes).use { out ->
@@ -87,6 +116,7 @@ object ShareIntentStore {
           out.writeUTF(image?.name ?: "")
           out.writeLong(size)
           out.writeLong(System.currentTimeMillis())
+          out.writeInt(count)
         }
       }.toByteArray()
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -125,7 +155,9 @@ object ShareIntentStore {
           "text" to text,
           "fileUri" to image?.takeIf { it.exists() }?.let { Uri.fromFile(it).toString() },
           "fileSizeBytes" to input.readLong().toDouble(),
-          "receivedAt" to input.readLong().toDouble()
+          "receivedAt" to input.readLong().toDouble(),
+          // Last, and optional: a share saved before the update ends here.
+          "sharedCount" to if (input.available() > 0) input.readInt() else 1
         )
       }
     } catch (e: Exception) {
@@ -169,14 +201,16 @@ object ShareIntentStore {
             if (read <= 0) break
             total += read
             if (total > MAX_FILE_BYTES) {
-              out.delete()
-              return null
+              throw TooLargeException()
             }
             output.write(buf, 0, read)
           }
         }
       } ?: return null
       out
+    } catch (e: TooLargeException) {
+      out.delete()
+      throw e
     } catch (_: Exception) {
       out.delete()
       null

@@ -4,7 +4,7 @@ import {
   Coffee, Copy, CreditCard, Dog, Dumbbell, Eye, EyeOff, FileText, FileUp, Fuel, Gift, GraduationCap, HandCoins, HardDriveDownload,
   HardDriveUpload, HeartPulse, History, House, Info, KeyRound, Landmark, Layers, ListChecks, Lock, LogOut, MessageSquare, Pencil, Percent,
   PiggyBank, Plane, Plus, Receipt, RefreshCw, Scale, Search, Settings, Shield, Shirt, ShoppingBag, ShoppingCart, SlidersHorizontal, Smartphone,
-  Sparkles, Tag, Trash2, TriangleAlert, Undo2, User, Users, Utensils, Wallet, Wifi, Wrench, X,
+  Sparkles, Tag, Trash2, TriangleAlert, Undo2, User, Users, Utensils, Wallet, Wifi, WifiOff, Wrench, X,
   type LucideIcon,
 } from 'lucide-react-native';
 import { colors, size } from './tokens';
@@ -22,7 +22,7 @@ const ICONS = {
   'message-square': MessageSquare, pencil: Pencil, percent: Percent, 'piggy-bank': PiggyBank, plane: Plane, plus: Plus, receipt: Receipt,
   'refresh-cw': RefreshCw, scale: Scale, search: Search, settings: Settings, shield: Shield, shirt: Shirt, 'shopping-bag': ShoppingBag,
   'shopping-cart': ShoppingCart, 'sliders-horizontal': SlidersHorizontal, smartphone: Smartphone, sparkles: Sparkles, tag: Tag, 'trash-2': Trash2,
-  'triangle-alert': TriangleAlert, 'undo-2': Undo2, user: User, users: Users, utensils: Utensils, wallet: Wallet, wifi: Wifi, wrench: Wrench, x: X,
+  'triangle-alert': TriangleAlert, 'undo-2': Undo2, user: User, users: Users, utensils: Utensils, wallet: Wallet, wifi: Wifi, 'wifi-off': WifiOff, wrench: Wrench, x: X,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

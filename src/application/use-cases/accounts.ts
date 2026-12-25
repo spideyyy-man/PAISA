@@ -10,6 +10,7 @@ import type { ReconciliationSummary } from '../ports/repositories';
 import { accountInput, id, signedPaise } from '../schemas';
 import { parseInput } from '../validate';
 import type { VaultContext } from './context';
+import { noonOf } from './reconciliation';
 
 export type AccountWithBalance = Account & {
   calculated: Paise;
@@ -45,11 +46,13 @@ export function accountUseCases(ctx: VaultContext) {
     });
   }
 
-  async function get(accountId: string): Promise<Result<AccountWithBalance, AppError>> {
+  /** `effectiveOpening` is the opening balance after any corrections, stored like `openingBalance`. */
+  async function get(accountId: string): Promise<Result<AccountWithBalance & { effectiveOpening: Paise }, AppError>> {
     const overview = await listWithBalances();
     if (!overview.ok) return overview;
     const found = [...overview.value.accounts, ...overview.value.archived].find((a) => a.id === accountId);
-    return found ? ok(found) : err(notFound('account'));
+    if (!found) return err(notFound('account'));
+    return ok({ ...found, effectiveOpening: addPaise(found.openingBalance, await repos.accounts.openingCorrections(found.id)) });
   }
 
   async function create(input: unknown): Promise<Result<Account, AppError>> {
@@ -58,6 +61,8 @@ export function accountUseCases(ctx: VaultContext) {
     const v = parsed.value;
     if (await repos.accounts.nameTaken(v.name)) return err({ code: 'conflict', kind: 'duplicate_name', message: 'You already have an account with this name.' });
     const now = clock.now();
+    const tz = clock.tzOffsetMin();
+    const openingDate = v.openingBalanceDate as LocalDate;
     const existing = await repos.accounts.list({ includeArchived: true });
     const opening = openingBalanceFromInput(v.kind, assertPaise(v.openingBalance));
     const account: Account = {
@@ -68,7 +73,7 @@ export function accountUseCases(ctx: VaultContext) {
       last4: v.last4,
       currency: 'INR',
       openingBalance: opening,
-      openingBalanceDate: v.openingBalanceDate as LocalDate,
+      openingBalanceDate: openingDate,
       connectionState: 'manually_tracked',
       connectionProvider: null,
       connectionConsentId: null,
@@ -78,7 +83,7 @@ export function accountUseCases(ctx: VaultContext) {
       bankBalance: v.kind === 'cash' ? null : opening,
       bankBalanceType: v.kind === 'cash' ? null : (v.balanceType ?? 'available'),
       bankBalanceSource: v.kind === 'cash' ? null : 'user_entered',
-      bankBalanceAt: v.kind === 'cash' ? null : now,
+      bankBalanceAt: v.kind === 'cash' ? null : openingDate === toLocalDate(now, tz) ? now : noonOf(openingDate, tz),
       availableCredit: null,
       displayOrder: existing.length,
       archivedAt: null,

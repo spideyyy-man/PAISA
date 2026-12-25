@@ -68,6 +68,8 @@ export type ReconciliationSummary = {
   statementBalance: Paise;
   difference: Paise;
   status: 'matched' | 'difference_open' | 'resolved_with_adjustment' | 'difference_accepted';
+  /** The balance matched once, but records up to that date changed since. Not set on plain history records. */
+  stale?: boolean;
 };
 
 export type BackupRecord = { id: string; kind: 'export' | 'restore'; status: string; fileName: string; createdAt: EpochMs };
@@ -85,10 +87,14 @@ export type TransactionQuery = {
   statuses?: TxStatus[];
   accountIds?: string[];
   categoryIds?: string[];
+  /** Exact descriptions, as recorded; a refund goes by its purchase's. */
+  payees?: string[];
   sources?: TxSource[];
   minAmount?: Paise;
   maxAmount?: Paise;
   needsReview?: boolean;
+  /** Only what the user deleted, instead of only live transactions. */
+  deleted?: boolean;
 };
 
 export type TxCursor = { localDate: LocalDate; occurredAt: EpochMs; id: string };
@@ -101,6 +107,7 @@ export type DuplicateProbe = { amount: Paise; localDate: LocalDate; accountIds: 
 export interface AccountRepository {
   list(opts?: { includeArchived?: boolean }): Promise<Account[]>;
   findById(id: string): Promise<Account | null>;
+  /** Accounts ending in these 3 or 4 digits. */
   findByLast4(last4: string): Promise<Account[]>;
   findByAlias(aliasType: 'masked_number' | 'vpa' | 'sender_id' | 'statement_name' | 'other', valueNormalized: string): Promise<Account | null>;
   addAlias(accountId: string, aliasType: 'masked_number' | 'vpa' | 'sender_id' | 'statement_name' | 'other', valueNormalized: string, id: string, now: EpochMs): Promise<void>;
@@ -142,12 +149,16 @@ export interface TransactionRepository {
   softDelete(id: string, reason: string, now: EpochMs): Promise<void>;
   restore(id: string, now: EpochMs): Promise<void>;
   deletedChildren(parentId: string, deletedAt: EpochMs): Promise<Transaction[]>;
+  /** The transfer this payment was merged into, or the payments merged into this transfer; deleted ones too. Also the transaction now holding a message or row that deleting this one released. */
+  otherSides(id: string): Promise<Transaction[]>;
   findById(id: string): Promise<TransactionWithEntries | null>;
   search(q: TransactionQuery, cursor: TxCursor | null, limit: number): Promise<TransactionWithEntries[]>;
   refundedTotal(originalId: string, excludeRefundId?: string): Promise<Paise>;
   refundsOf(originalId: string): Promise<Transaction[]>;
   children(parentId: string): Promise<Transaction[]>;
   metricRows(range: LocalDateRange, accountId?: string | null): Promise<(MetricRow & { localDate: LocalDate; description: string })[]>;
+  /** Like `metricRows`, for every filter the list can use. */
+  metricRowsFor(q: TransactionQuery): Promise<(MetricRow & { localDate: LocalDate; description: string })[]>;
   findDuplicates(p: DuplicateProbe): Promise<Transaction[]>;
   /** Completed money in/out per account in one aggregate query (analytics on 10k+ rows). */
   accountFlows(range: LocalDateRange): Promise<AccountFlow[]>;
@@ -155,7 +166,7 @@ export interface TransactionRepository {
 
 export interface AuditRepository {
   record(e: { id: string; entityType: AuditEntityType; entityId: string; action: AuditAction; before?: unknown; after?: unknown; reason?: string; at: EpochMs }): Promise<void>;
-  forEntity(entityType: AuditEntityType, entityId: string): Promise<{ action: AuditAction; reason: string | null; at: EpochMs }[]>;
+  forEntity(entityType: AuditEntityType, entityId: string): Promise<{ action: AuditAction; reason: string | null; at: EpochMs; before: unknown; after: unknown }[]>;
 }
 
 export interface SettingsRepository {
@@ -173,6 +184,8 @@ export interface ReviewRepository {
   counts(): Promise<ReviewCounts>;
   importBatches(limit: number): Promise<ImportBatchSummary[]>;
   latestReconciliations(): Promise<ReconciliationSummary[]>;
+  /** `stale` for one record. */
+  isReconciliationStale(id: string): Promise<boolean>;
   backups(limit: number): Promise<BackupRecord[]>;
   recordBackup(r: BackupRecord & { sizeBytes: number | null; sha256: string | null; schemaVersion: number; appVersion: string }, now: EpochMs): Promise<void>;
 }
@@ -229,6 +242,8 @@ export type ImportBatch = ImportBatchSummary & {
 };
 
 export interface ImportRepository {
+  /** SMS and app alerts of this amount and direction that are not on any transaction yet. */
+  waitingAlerts(p: { amount: Paise; direction: 'debit' | 'credit' }): Promise<Evidence[]>;
   insertBatch(b: ImportBatch, now: EpochMs): Promise<void>;
   setBatchCounts(id: string, c: { linked: number; created: number; review: number }, now: EpochMs): Promise<void>;
   findBatch(id: string): Promise<ImportBatch | null>;
@@ -239,8 +254,8 @@ export interface ImportRepository {
   insertEvidence(e: Evidence, now: EpochMs): Promise<void>;
   findEvidence(id: string): Promise<Evidence | null>;
   evidenceForTransaction(transactionId: string): Promise<Evidence[]>;
-  /** Evidence awaiting a decision, with or without open candidates. */
-  pendingEvidence(withCandidates: boolean, limit: number): Promise<Evidence[]>;
+  /** Evidence awaiting a decision, with or without open candidates; `sources` limits it before `limit` applies. */
+  pendingEvidence(withCandidates: boolean, limit: number, sources?: Evidence['source'][]): Promise<Evidence[]>;
   /** The live transaction whose own message had this reference and amount, even if the amount was edited since. */
   recordedFrom(p: { amount: Paise; direction: 'debit' | 'credit'; reference: string }): Promise<string | null>;
   /** Messages the user crossed or ignored with this amount, around this date. */
@@ -250,6 +265,8 @@ export interface ImportRepository {
   insertCandidate(c: MatchCandidateRow, now: EpochMs): Promise<void>;
   candidatesFor(evidenceId: string, status?: MatchCandidateRow['status']): Promise<MatchCandidateRow[]>;
   decideCandidates(evidenceId: string, accepted: string | null, now: EpochMs): Promise<void>;
+  /** Undo of a cross: reopens what the cross closed. Call it before the evidence state is reset. */
+  reopenCandidates(evidenceId: string): Promise<void>;
   rejectCandidate(id: string, now: EpochMs): Promise<void>;
   /** Transactions with this amount on this account, ±3 days, for the scorer. */
   matchPool(p: { accountId: string; amount: Paise; localDate: LocalDate }): Promise<(TransactionWithEntries & { hasCsvEvidence: boolean })[]>;

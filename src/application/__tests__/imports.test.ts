@@ -84,6 +84,10 @@ describe('CSV import (W1)', () => {
     const unmatched = await v.review.unmatched();
     expect(unmatched.map((e) => e.merchant)).toEqual(['SALARY NOV']);
     expect((await v.catalog.reviewCounts()).unmatchedEvidence).toBe(1);
+    // A skipped row is offered again by the next import of the file.
+    const again = await v.imports.preview(v.base);
+    expect(again.ok && again.value.counts).toMatchObject({ new: 1, already_imported: 4 });
+    expect(again.ok && again.value.rows.find((r) => r.kind === 'new')?.rowNumber).toBe(2);
   });
 
   it('records an open difference when the closing balance disagrees', async () => {

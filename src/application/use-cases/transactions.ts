@@ -3,12 +3,13 @@ import type { Account } from '../../domain/accounts/account';
 import { toLocalDate } from '../../domain/dates/localDate';
 import { invariant, notFound, type AppError } from '../../domain/errors';
 import { buildLedgerEntries, type LedgerInput } from '../../domain/ledger/buildLedger';
+import { computePeriodMetrics, type PeriodMetrics } from '../../domain/metrics/periodMetrics';
 import { subtractPaise, type Paise } from '../../domain/money/paise';
 import { canTransition, normalizeReference, type Transaction, type TxType } from '../../domain/transactions/transaction';
 import { isUnattendedSource } from '../../domain/transactions/autoFile';
 import { makeMerchantMemory } from './catalog';
 import { err, ok, type Result } from '../../shared/result';
-import type { Category, TransactionQuery, TransactionWithEntries, TxCursor, VaultRepositories } from '../ports/repositories';
+import type { Category, Evidence, TransactionQuery, TransactionWithEntries, TxCursor, VaultRepositories } from '../ports/repositories';
 import { amountPaise, description, id, notes, optionalId, reference, txStatus, when } from '../schemas';
 import { parseInput } from '../validate';
 import type { VaultContext } from './context';
@@ -83,8 +84,17 @@ export type TransactionDetails = TransactionWithEntries & {
   refundable: Paise;
   fees: Transaction[];
   parent: Transaction | null;
-  history: { action: string; reason: string | null; at: number }[];
+  history: { action: string; reason: string | null; at: number; before?: unknown; after?: unknown }[];
+  /** Deleted, and not counted through the transfer it was merged into. */
+  restorable: boolean;
 };
+
+/** A captured message that says money moved, or will. Money given back is a real credit, unlike a debit marked reversed (FINANCIAL_RULES §3.2). */
+export const isPayable = (e: Pick<Evidence, 'amount' | 'direction' | 'parsedStatus' | 'source'>): boolean =>
+  !!e.amount && !!e.direction && e.parsedStatus !== 'failed' && (e.parsedStatus !== 'reversed' || (e.direction === 'credit' && e.source !== 'share_intent'));
+
+/** Its transfer still counts it, or that transfer is not known. */
+const stillMerged = (t: Transaction, otherSides: Transaction[]) => t.deletedReason === 'merged_into_transfer' && (!otherSides.length || otherSides.some((o) => !o.deletedAt));
 
 const MOVEMENT_ICON: Partial<Record<TxType, string>> = { transfer: 'arrow-left-right', cash_withdrawal: 'banknote', cash_deposit: 'landmark', adjustment: 'scale' };
 
@@ -338,6 +348,13 @@ export function transactionUseCases(ctx: VaultContext) {
       if (!canTransition(tx.status, status)) return err({ code: 'invalid_status_transition', from: tx.status, to: status, message: `A ${tx.status} transaction cannot become ${status}.` });
       if (status === 'reversed' && tx.type === 'expense' && (await r.transactions.refundedTotal(tx.id)) > 0)
         return err(invariant('reverse.has_refunds', 'Delete or unlink this expense’s refunds before marking it reversed.'));
+      if (status === 'reversed' && (await r.reconciliations.findByAdjustmentTransactionId(txId)))
+        return err(invariant('reverse.reconciliation_adjustment', 'This adjustment resolves a statement reconciliation and cannot be reversed.'));
+      // Another refund may have been recorded while this one was not counted.
+      if (tx.type === 'refund' && (status === 'completed' || status === 'pending')) {
+        const rules = await refundRules(r, tx.refundOfId, tx.amount, tx.id);
+        if (!rules.ok) return rules;
+      }
       const now = clock.now();
       await r.transactions.setStatus(txId, status, now);
       for (const fee of await r.transactions.children(txId)) if (canTransition(fee.status, status)) await r.transactions.setStatus(fee.id, status, now);
@@ -361,7 +378,7 @@ export function transactionUseCases(ctx: VaultContext) {
           await r.imports.setEvidenceState(ev.id, { state: captured, transactionId: null, linkMethod: null }, now);
           await r.audit.record({
             id: ids.uuid(), entityType: 'evidence', entityId: ev.id, action: 'unlink',
-            before: { transactionId: t.id, method: ev.linkMethod }, reason: 'transaction_deleted', at: now,
+            before: { transactionId: t.id, method: ev.linkMethod, state: ev.state }, reason: 'transaction_deleted', at: now,
           });
         }
         await r.transactions.softDelete(t.id, t.id === txId ? reason : "__parent_cascade__:" + txId, now);
@@ -371,12 +388,17 @@ export function transactionUseCases(ctx: VaultContext) {
     }).then(emitted);
   }
 
+  /** Brings back the transaction, the fees deleted with it, and the evidence the delete released. */
   async function restore(txId: string): Promise<Result<void, AppError>> {
     return uow.run(async (r): Promise<Result<void, AppError>> => {
       const tx = await r.transactions.findById(txId);
       if (!tx) return err(notFound('deleted transaction'));
       // Restoring an already-active transaction is an idempotent no-op.
       if (!tx.deletedAt) return ok(undefined);
+      const otherSides = await r.transactions.otherSides(txId);
+      if (stillMerged(tx, otherSides)) return err(invariant('restore.merged', 'This was merged into a transfer and is already counted there.'));
+      const active = otherSides.find((o) => !o.deletedAt);
+      if (active) return err(invariant('restore.other_side', `“${active.description}” already counts this money. Delete it first.`));
       if (tx.refundOfId) {
         const rules = await refundRules(r, tx.refundOfId, tx.amount);
         if (!rules.ok) return rules;
@@ -456,12 +478,13 @@ export function transactionUseCases(ctx: VaultContext) {
     ]);
     const refundOf = tx.refundOfId ? await repos.transactions.findById(tx.refundOfId) : null;
     const parent = tx.parentId ? await repos.transactions.findById(tx.parentId) : null;
+    const restorable = !!tx.deletedAt && !stillMerged(tx, await repos.transactions.otherSides(tx.id));
     const catId = tx.categoryId ?? refundOf?.categoryId ?? null;
     const category = catId ? await repos.categories.findById(catId) : null;
     const name = new Map(accounts.map((a) => [a.id, a.name]));
     const refunded = tx.type === 'expense' ? await repos.transactions.refundedTotal(tx.id) : (0 as Paise);
     return ok({
-      ...tx, category, refundOf, refunds, fees, parent, history,
+      ...tx, category, refundOf, refunds, fees, parent, history, restorable,
       accounts: tx.entries.map((e) => ({ id: e.accountId, name: name.get(e.accountId) ?? 'Unknown account', amount: e.amount })),
       refundable: tx.type === 'expense' && tx.status === 'completed' ? subtractPaise(tx.amount, refunded) : (0 as Paise),
     });
@@ -501,6 +524,11 @@ export function transactionUseCases(ctx: VaultContext) {
     return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.cursor : null };
   }
 
+  /** Income, expenses and net for the transactions `search` finds with the same query (FINANCIAL_RULES §4). */
+  async function totals(query: TransactionQuery): Promise<PeriodMetrics> {
+    return computePeriodMetrics(await repos.transactions.metricRowsFor(query));
+  }
+
   /** Same type, amount and account within ±1 day: shown as a warning, never a block. */
   async function possibleDuplicates(input: { type: TxType; amount: Paise; accountIds: string[]; occurredAt: number; tzOffsetMin: number; excludeId?: string }) {
     return repos.transactions.findDuplicates({ ...input, localDate: toLocalDate(input.occurredAt, input.tzOffsetMin) });
@@ -513,5 +541,5 @@ export function transactionUseCases(ctx: VaultContext) {
     return subtractPaise(o.amount, await repos.transactions.refundedTotal(originalId));
   }
 
-  return { create, createTransfer, recordRefund, update, changeStatus, remove, restore, details, search, possibleDuplicates, refundableAmount };
+  return { create, createTransfer, recordRefund, update, changeStatus, remove, restore, details, search, totals, possibleDuplicates, refundableAmount };
 }

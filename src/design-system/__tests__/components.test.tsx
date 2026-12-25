@@ -22,8 +22,8 @@ describe('MoneyText', () => {
     expect(screen.getByLabelText('Amount hidden')).toBeTruthy();
   });
 
-  it('shows the final value at once when motion is reduced (no temporary zero)', async () => {
-    await renderUi(<MoneyText value={p(45000)} countUp />);
+  it('shows the final value at once (no temporary zero)', async () => {
+    await renderUi(<MoneyText value={p(45000)} />);
     expect(screen.getByText('₹450.00')).toBeTruthy();
   });
 });
@@ -72,7 +72,7 @@ describe('TransactionRow', () => {
   it('shows transfers without a sign, as movement', async () => {
     await renderUi(<TransactionRow item={{ ...base, type: 'transfer', amount: p(100000), signedAmount: p(0), description: 'Transfer to Cash', accountLabel: 'SBI → Cash' }} onPress={() => undefined} />);
     expect(screen.getByText('₹1,000.00')).toBeTruthy();
-    expect(screen.getByText(/SBI → Cash · 12:00/)).toBeTruthy();
+    expect(screen.getByText(/^12:00 · .*SBI → Cash$/)).toBeTruthy();
   });
 
   it('labels status for screen readers and opens details on press', async () => {

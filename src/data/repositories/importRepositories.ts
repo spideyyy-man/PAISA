@@ -132,13 +132,15 @@ export class SqlImportRepository implements ImportRepository {
     return (await this.db.all<EvRow>('SELECT * FROM transaction_evidence WHERE transaction_id = ? ORDER BY created_at', [transactionId])).map(toEvidence);
   }
 
-  async pendingEvidence(withCandidates: boolean, limit: number) {
+  async pendingEvidence(withCandidates: boolean, limit: number, sources?: Evidence['source'][]) {
     const rows = await this.db.all<EvRow>(
       `SELECT e.* FROM transaction_evidence e
         WHERE e.state IN ('new','needs_review')
-          AND ${withCandidates ? '' : 'NOT '}EXISTS (SELECT 1 FROM match_candidates c WHERE c.evidence_id = e.id AND c.status = 'open')
+          AND ${withCandidates ? '' : 'NOT '}EXISTS (SELECT 1 FROM match_candidates c JOIN transactions t ON t.id = c.transaction_id AND t.deleted_at IS NULL
+                                                    WHERE c.evidence_id = e.id AND c.status = 'open')
+          ${sources ? `AND e.source IN (${placeholders(sources.length)})` : ''}
         ORDER BY e.parsed_local_date DESC, e.row_number LIMIT ?`,
-      [limit],
+      [...(sources ?? []), limit],
     );
     return rows.map(toEvidence);
   }
@@ -150,6 +152,15 @@ export class SqlImportRepository implements ImportRepository {
       [p.reference, p.amount, p.direction],
     );
     return rows[0]?.id ?? null;
+  }
+
+  async waitingAlerts(p: { amount: Paise; direction: 'debit' | 'credit' }) {
+    const rows = await this.db.all<EvRow>(
+      `SELECT * FROM transaction_evidence
+        WHERE state IN ('new','needs_review') AND source IN ('sms','notification') AND parsed_amount_paise = ? AND parsed_direction = ?`,
+      [p.amount, p.direction],
+    );
+    return rows.map(toEvidence);
   }
 
   async ignoredEvidence(p: { amount: Paise; localDate: LocalDate }) {
@@ -190,6 +201,15 @@ export class SqlImportRepository implements ImportRepository {
     await this.db.run(
       "UPDATE match_candidates SET status = CASE WHEN transaction_id = ? THEN 'accepted' ELSE 'rejected' END, decided_at = ? WHERE evidence_id = ? AND status = 'open'",
       [accepted ?? '', now, evidenceId],
+    );
+  }
+
+  /** Undo of a cross: reopens only what the cross itself closed, so call it before the evidence state is reset. */
+  async reopenCandidates(evidenceId: string) {
+    await this.db.run(
+      `UPDATE match_candidates SET status = 'open', decided_at = NULL
+        WHERE evidence_id = ? AND status = 'rejected' AND decided_at = (SELECT resolved_at FROM transaction_evidence WHERE id = evidence_id AND state = 'ignored')`,
+      [evidenceId],
     );
   }
 
@@ -281,6 +301,6 @@ export class SqlReconciliationRepository implements ReconciliationRepository {
   }
 
   async history(accountId: string, limit: number) {
-    return (await this.db.all<ReconRow>('SELECT * FROM reconciliation_records WHERE account_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?', [accountId, limit])).map(toRecon);
+    return (await this.db.all<ReconRow>('SELECT * FROM reconciliation_records WHERE account_id = ? ORDER BY statement_date DESC, created_at DESC, rowid DESC LIMIT ?', [accountId, limit])).map(toRecon);
   }
 }

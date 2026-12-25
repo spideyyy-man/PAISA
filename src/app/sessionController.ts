@@ -19,6 +19,8 @@ let platform: Platform | null = null;
 let backgroundedAt: number | null = null;
 /** An unconfirmed recovery code held in memory only, so a lock does not lose it (never persisted). */
 let heldCode: { userId: string; code: string } | null = null;
+/** Who chose "Do this later" for an unsaved recovery code; asked again the next time Paisa starts. */
+let codePostponedBy: string | null = null;
 /** Set while a system file picker is open: coming back from it must not auto-lock, up to this limit. */
 let pickerGrace = false;
 const PICKER_LIMIT_MS = 10 * 60_000;
@@ -27,11 +29,15 @@ let sessionEpoch = 0;
 
 export const currentSessionEpoch = (): number => sessionEpoch;
 
+/** Start-up failures written for the user; anything else gets a plain sentence. */
+const READABLE_BOOT_ERRORS = ['EncryptionUnavailableError', 'WrongDatabaseKeyError', 'DatabaseCorruptionError', 'RegistryKeyMissingError'];
+
 /** Boot: open the registry, try Remember Me, then pick the navigator branch (NAVIGATION_SPEC §2). */
 export async function boot(p: Platform): Promise<void> {
   platform = p;
   const epoch = ++sessionEpoch;
   const set = useSession.getState().set;
+  let mine = epoch;
   try {
     const auth = await createAuthService(p);
     if (epoch !== sessionEpoch) {
@@ -44,13 +50,27 @@ export async function boot(p: Platform): Promise<void> {
       await vault?.db.close().catch(() => undefined);
       return;
     }
-    if (vault) await enterVault(vault);
-    else set({ status: 'signedOut' });
+    if (vault) {
+      mine = epoch + 1; // enterVault starts its own epoch, and its failure must still be shown
+      await enterVault(vault);
+      return;
+    }
+    const hasUsers = (await auth.listUsers()).length > 0;
+    if (epoch === sessionEpoch) set({ status: 'signedOut', hasUsers });
   } catch (e) {
-    if (epoch === sessionEpoch) {
-      set({ status: 'fatal', fatalMessage: e instanceof Error ? e.message : 'Paisa could not open its secure storage.' });
+    if (mine === sessionEpoch) {
+      set({ status: 'fatal', fatalMessage: e instanceof Error && READABLE_BOOT_ERRORS.includes(e.name) ? e.message : 'Paisa could not open its secure storage.' });
     }
   }
+}
+
+/** "Try again" on the start-up error. */
+export async function retryBoot(): Promise<void> {
+  if (!platform) return;
+  const { auth, set } = useSession.getState();
+  set({ status: 'booting', fatalMessage: null, auth: null });
+  await auth?.close().catch(() => undefined);
+  await boot(platform);
 }
 
 /** Builds the vault's services, loads per-user preferences, and routes to onboarding or the app. */
@@ -63,7 +83,7 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
     tracker: platform.tracker,
   });
   try {
-    const [privacy, motion, autoLock, onboarded, blockShots, collection, allUsers, ownerId] = await Promise.all([
+    const [privacy, motion, autoLock, onboarded, blockShots, collection, allUsers, ownerId, codeUnsaved] = await Promise.all([
       services.catalog.getSetting<boolean>('privacy_mode'),
       services.catalog.getSetting<boolean>('reduce_motion'),
       services.catalog.getSetting<number>('auto_lock_minutes'),
@@ -72,6 +92,7 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
       services.catalog.collectionHealth(),
       useSession.getState().auth?.listUsers().catch(() => []) ?? Promise.resolve([]),
       paisaAndroid.getNotificationOwnerUserId().catch(() => null),
+      useSession.getState().auth?.recoveryCodeUnsaved(vault.userId).catch(() => false) ?? Promise.resolve(false),
     ]);
     // Reconcile native notification spool owner against active registry users (cleans up deleted or ERASE-reset owners)
     let activeOwner = ownerId;
@@ -80,8 +101,14 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
       await paisaAndroid.purgeNotificationSpool(activeOwner).catch(() => undefined);
       activeOwner = null;
     }
-    if (!activeOwner && allUsers.length <= 1 && collection.some((c) => (c.source === 'notification' || c.source === 'sms') && c.enabled)) {
+    const sourceOn = (source: 'sms' | 'notification') => collection.some((c) => c.source === source && c.enabled);
+    if (!activeOwner && allUsers.length <= 1 && (sourceOn('sms') || sourceOn('notification'))) {
       await paisaAndroid.setNotificationOwnerUserId(vault.userId).catch(() => undefined);
+      activeOwner = vault.userId;
+    }
+    // Android keeps its own copy of the two switches; only the profile that owns capture may set it.
+    if (activeOwner === vault.userId) {
+      await paisaAndroid.setCaptureSources({ sms: sourceOn('sms'), notification: sourceOn('notification') }).catch(() => undefined);
     }
     if (epoch !== sessionEpoch) {
       services.events.clear();
@@ -99,7 +126,11 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
     }
     const held = heldCode?.userId === vault.userId ? heldCode.code : null;
     if (held) heldCode = null;
-    useSession.getState().set({ vault, services, pendingRecoveryCode: recoveryCode ?? held, status: onboarded ? 'signedIn' : 'onboarding' });
+    const code = recoveryCode ?? held;
+    useSession.getState().set({
+      vault, services, pendingRecoveryCode: code, status: onboarded ? 'signedIn' : 'onboarding',
+      recoveryCodeMissing: !code && codeUnsaved && codePostponedBy !== vault.userId,
+    });
   } catch (e) {
     services.events.clear();
     await vault.db.close().catch(() => undefined);
@@ -107,12 +138,12 @@ export async function enterVault(vault: VaultHandle, recoveryCode?: string): Pro
   }
 }
 
+/** The caller resets preferences once the signed-in screens are gone; sooner, hidden amounts would show for a moment. */
 async function closeVault(): Promise<VaultHandle | null> {
   sessionEpoch++;
   const { vault, services } = useSession.getState();
   services?.events.clear();
   if (vault) await vault.db.close().catch(() => undefined);
-  usePreferences.getState().reset();
   return vault;
 }
 
@@ -128,7 +159,8 @@ export async function signOut(): Promise<void> {
   const vault = await closeVault();
   if (vault && auth) await auth.signOut(vault.userId);
   await forgetSessionLeftovers();
-  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: vault?.userId ?? null });
+  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: vault?.userId ?? null, hasUsers: true });
+  usePreferences.getState().reset();
 }
 
 /** Lock keeps the session (Remember Me) but drops the vault from memory. */
@@ -136,14 +168,16 @@ export async function lock(): Promise<void> {
   const code = useSession.getState().pendingRecoveryCode;
   const vault = await closeVault();
   if (vault) heldCode = code ? { userId: vault.userId, code } : null;
-  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: vault?.rememberMe ? 'locked' : 'signedOut', preferredUserId: vault?.userId ?? null });
+  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: vault?.rememberMe ? 'locked' : 'signedOut', preferredUserId: vault?.userId ?? null, hasUsers: true });
+  usePreferences.getState().reset();
 }
 
 /** Switch user: close this vault but keep its saved sign-in, then show the user picker. */
 export async function switchUser(): Promise<void> {
   await closeVault();
   await forgetSessionLeftovers();
-  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: null });
+  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: null, hasUsers: true });
+  usePreferences.getState().reset();
 }
 
 export async function unlockRemembered(userId: string): Promise<boolean> {
@@ -162,7 +196,7 @@ export async function unlockRemembered(userId: string): Promise<boolean> {
 export async function completeOnboarding(): Promise<void> {
   const epoch = sessionEpoch;
   const { services } = useSession.getState();
-  if (!services || !platform) return;
+  if (!services || !platform) throw new Error('Paisa is locked. Sign in and try again.');
   await services.catalog.setSetting('onboarding_completed_at', platform.clock.now());
   if (epoch === sessionEpoch) useSession.getState().set({ status: 'signedIn' });
 }
@@ -196,6 +230,24 @@ async function withPicker<T>(open: () => Promise<T>): Promise<T> {
 }
 
 const notSignedIn: AppError = { code: 'storage', message: 'Not signed in.' };
+
+/** The user has kept the code on screen: forget it here and stop asking. */
+export function confirmRecoveryCode(): void {
+  const { auth, vault, set } = useSession.getState();
+  if (vault) void auth?.markRecoveryCodeSaved(vault.userId).catch(() => undefined); // if it fails, Paisa asks again next time
+  set({ pendingRecoveryCode: null, recoveryCodeMissing: false });
+}
+
+/** "Do this later" for an unsaved code: no reminder until Paisa is started again. */
+export function postponeRecoveryCode(): void {
+  const { vault, set } = useSession.getState();
+  codePostponedBy = vault?.userId ?? null;
+  set({ recoveryCodeMissing: false });
+}
+
+/** Hides the screen from Recents, screenshots and casts while a secret shows, then goes back to the user's own choice. */
+export const protectScreen = (on: boolean): void =>
+  void platform?.screen.setBlocked(on || usePreferences.getState().blockScreenshots).catch(() => undefined);
 
 /** W6: FLAG_SECURE on/off, saved per user. */
 export async function setScreenshotsBlocked(blocked: boolean): Promise<void> {
@@ -252,7 +304,7 @@ export async function restoreMyData(input: { password: string; fileText: string;
   await useSession.getState().services?.catalog.recordBackup({
     kind: 'restore', fileName: input.fileName, sizeBytes: input.fileText.length, sha256: null,
     schemaVersion: r.value.schemaVersion ?? 1, appVersion: platform.appVersion,
-  });
+  }).catch(() => undefined); // a missing history entry must not make a finished restore look failed
   return ok(undefined);
 }
 
@@ -262,15 +314,20 @@ export async function restoreAsNewUser(input: { fileText: string; fileName: stri
   if (!auth || !platform) return err(notSignedIn);
   const r = await auth.restoreAsNewUser(input);
   if (!r.ok) return r;
-  await enterVault(r.value.vault, r.value.recoveryCode);
+  try {
+    await enterVault(r.value.vault, r.value.recoveryCode);
+  } catch {
+    // The new user exists now, so trying the restore again would only report a conflict.
+    return err({ code: 'storage', message: 'Your backup was restored but could not be opened. Go back and sign in with your new password.' });
+  }
   await useSession.getState().services?.catalog.recordBackup({
     kind: 'restore', fileName: input.fileName, sizeBytes: input.fileText.length, sha256: null,
     schemaVersion: r.value.vault.schemaVersion ?? 1, appVersion: platform.appVersion,
-  });
+  }).catch(() => undefined); // as above
   return ok(undefined);
 }
 
-/** W6: password-confirmed erase of this user only, then back to Welcome. */
+/** W6: password-confirmed erase of this user only, then back to Sign In, or Welcome when nobody is left. */
 export async function deleteMyData(password: string): Promise<Result<void, AppError>> {
   const { auth, vault } = useSession.getState();
   if (!auth || !vault) return err(notSignedIn);
@@ -287,6 +344,8 @@ export async function deleteMyData(password: string): Promise<Result<void, AppEr
   }
   await paisaAndroid.purgeNotificationSpool(deletedUserId).catch(() => undefined);
   await platform?.screen.setBlocked(false).catch(() => undefined);
-  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: null });
+  const hasUsers = (await auth.listUsers().catch(() => [])).length > 0;
+  useSession.getState().set({ vault: null, services: null, pendingRecoveryCode: null, status: 'signedOut', preferredUserId: null, hasUsers });
+  usePreferences.getState().reset();
   return ok(undefined);
 }

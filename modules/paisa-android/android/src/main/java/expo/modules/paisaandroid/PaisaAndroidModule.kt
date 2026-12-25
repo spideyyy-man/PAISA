@@ -16,9 +16,16 @@ class PaisaAndroidModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("PaisaAndroid")
 
+    // Says only that a payment was caught, never what it was; JS then drains the queue.
+    Events("onCapture")
+    OnCreate { NotificationSpool.onCaptured = { sendEvent("onCapture") } }
+    OnDestroy { NotificationSpool.onCaptured = null }
+
     AsyncFunction("isNotificationAccessEnabled") {
       val ctx = appContext.reactContext ?: return@AsyncFunction false
-      NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+      NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName).also { granted ->
+        if (granted) PaisaNotificationListenerService.ensureBound(ctx)
+      }
     }
 
     AsyncFunction("openNotificationAccessSettings") {
@@ -40,6 +47,12 @@ class PaisaAndroidModule : Module() {
       NotificationSpool.setOwnerUserId(ctx, userId)
     }
 
+    /** A source switched off in Paisa is not read, stored or popped up. */
+    AsyncFunction("setCaptureSources") { sms: Boolean, notification: Boolean ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      NotificationSpool.setCaptureSources(ctx, sms, notification)
+    }
+
     AsyncFunction("drainNotificationSpool") { userId: String ->
       val ctx = appContext.reactContext ?: return@AsyncFunction emptyList<Map<String, Any?>>()
       NotificationSpool.readAll(ctx, userId)
@@ -48,11 +61,17 @@ class PaisaAndroidModule : Module() {
     AsyncFunction("acknowledgeNotificationSpool") { userId: String, eventIds: List<String> ->
       val ctx = appContext.reactContext ?: return@AsyncFunction null
       NotificationSpool.acknowledge(ctx, userId, eventIds)
+      CaptureAlert.cancelRead(ctx, eventIds)
     }
 
     AsyncFunction("getNotificationSpoolHealth") { userId: String ->
       val ctx = appContext.reactContext ?: return@AsyncFunction null
       NotificationSpool.health(ctx, userId)
+    }
+
+    AsyncFunction("clearNotificationLossCounters") { userId: String ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction null
+      NotificationSpool.clearLossCounters(ctx, userId)
     }
 
     AsyncFunction("purgeNotificationSpool") { userId: String ->

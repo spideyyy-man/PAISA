@@ -122,6 +122,8 @@ export function catalogUseCases(ctx: VaultContext) {
     const v = parsed.value;
     const before = await repos.categories.findById(v.id);
     if (!before) return err(notFound('category'));
+    // Imports, automatic filing and transfer fees find these rows by name.
+    if (before.isSystem && v.name !== before.name) return err({ code: 'invariant', rule: 'category.system', message: 'Built-in categories keep their name. You can change the icon.' });
     if (await repos.categories.nameTaken(before.kind, v.name, v.id)) return err({ code: 'conflict', kind: 'duplicate_name', message: 'A category with this name already exists.' });
     const now = clock.now();
     await uow.run(async (r) => {
@@ -132,7 +134,7 @@ export function catalogUseCases(ctx: VaultContext) {
     return ok(undefined);
   }
 
-  /** System categories (Uncategorised, Bank charges) can be renamed but not archived. History keeps archived ones. */
+  /** System categories (Uncategorised, Bank charges) can be neither renamed nor archived. History keeps archived ones. */
   async function setCategoryArchived(categoryId: string, archived: boolean): Promise<Result<void, AppError>> {
     const c = await repos.categories.findById(categoryId);
     if (!c) return err(notFound('category'));
@@ -197,12 +199,14 @@ export function catalogUseCases(ctx: VaultContext) {
         code: 'feature_unavailable',
         feature: source === 'sms' ? 'SMS collection' : source === 'notification' ? 'Payment app notifications' : 'Bank connectivity (Account Aggregator)',
         phase: 2,
-        message: 'This source is not available in this version. See Collection preferences for why.',
+        message: 'This source is not available in this version. See Transaction collection for why.',
       });
     // Notifications and SMS share one native spool, so both belong to the same profile.
     if (source === 'notification' || source === 'sms') {
       const activeUserId = ctx.userId?.trim() || null;
       const currentOwner = await paisaAndroid.getNotificationOwnerUserId();
+      const other = source === 'sms' ? 'notification' : 'sms';
+      const otherOn = (await repos.collection.list()).some((h) => h.source === other && h.enabled);
       if (enabled) {
         if (currentOwner && activeUserId && currentOwner !== activeUserId) {
           return err({
@@ -223,10 +227,10 @@ export function catalogUseCases(ctx: VaultContext) {
           await paisaAndroid.setNotificationOwnerUserId(activeUserId);
         }
       } else if (activeUserId && currentOwner === activeUserId) {
-        const other = source === 'sms' ? 'notification' : 'sms';
-        const otherOn = (await repos.collection.list()).some((h) => h.source === other && h.enabled);
         if (!otherOn) await paisaAndroid.setNotificationOwnerUserId(null);
       }
+      // Every profile on the phone shares these two switches, so only the one that owns capture sets them.
+      if (enabled || currentOwner === activeUserId) await paisaAndroid.setCaptureSources({ sms: source === 'sms' ? enabled : otherOn, notification: source === 'notification' ? enabled : otherOn });
     }
     await repos.collection.setEnabled(source, enabled, clock.now());
     events.emit('collection');

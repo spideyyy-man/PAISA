@@ -10,20 +10,24 @@ export const isUnattendedSource = (s: TxSource): boolean => s === 'sms' || s ===
 /** Everything Paisa reads for the user, a shared receipt included. */
 export const isCapturedSource = (s: TxSource): boolean => isUnattendedSource(s) || s === 'share_intent';
 
-/** True while the user may still say what a captured payment was, including turning it into a transfer. */
-export const canClassify = (t: Pick<Transaction, 'type' | 'needsReview' | 'source'>): boolean =>
+/** Still waiting for the user to say what it was. */
+export const awaitsSorting = (t: Pick<Transaction, 'type' | 'needsReview' | 'source'>): boolean =>
   t.type === 'unclassified_incoming' ||
   t.type === 'unclassified_outgoing' ||
   (t.needsReview && isCapturedSource(t.source) && (t.type === 'expense' || t.type === 'income'));
 
+/** True while the user may say what it was, including a transfer. A statement never says a row was the user's own money, so its rows always can. */
+export const canClassify = (t: Pick<Transaction, 'type' | 'needsReview' | 'source'>): boolean =>
+  awaitsSorting(t) || (t.source === 'csv_import' && (t.type === 'expense' || t.type === 'income'));
+
 /** Money that only moves between the user's own pockets: filing it as spending or income would count it twice. */
 export function looksLikeOwnMoney(text: string, accountKind: AccountKind, direction: 'debit' | 'credit'): boolean {
-  if (/\batm\b|cash\s*(withdraw|deposit)|added to .{0,30}wallet|wallet\s*(top.?up|load)|self.?transfer/i.test(text)) return true;
+  if (/\batm\b|\bwithdrawn\b|\bcash\b.{0,20}(withdraw|deposit)|deposit\w*.{0,20}\bcash\b|added to .{0,30}wallet|wallet\s*(top.?up|load)|self.?transfer|^(?:atw|nwd|eaw)[-/ ]|\bcash\s*wdl\b/i.test(text)) return true;
   // A refund is not income: it stays unclassified until it is linked to what was bought.
   if (direction === 'credit' && /refund|revers/i.test(text)) return true;
   // On a card account a debit is a purchase, but a credit is usually the bill being paid.
   if (accountKind === 'credit_card') return direction === 'credit';
-  return /credit\s*card|card\s*bill|\bcred\b/i.test(text);
+  return /credit\s*card|card\s*bill|\bcred\b|\bcc\s*[\dx*]{8,}.{0,20}autopay|\bcred\s?club\b|billpay.{0,20}\bhdfcpe\b/i.test(text);
 }
 
 // First match wins, so the narrower names come first. Names must match the seeded categories.

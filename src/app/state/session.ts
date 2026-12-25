@@ -11,9 +11,13 @@ type SessionState = {
   services: VaultServices | null;
   /** Shown once after sign-up; cleared when the user confirms it. */
   pendingRecoveryCode: string | null;
+  /** The user never confirmed saving their recovery code and it is no longer in memory: ask them to make a new one. */
+  recoveryCodeMissing: boolean;
   fatalMessage: string | null;
   /** User preselected on Sign In (from account switching). */
   preferredUserId: string | null;
+  /** Someone already uses Paisa on this phone, so signing out leads to Sign In rather than Welcome. */
+  hasUsers: boolean;
   set: (p: Partial<Omit<SessionState, 'set'>>) => void;
 };
 
@@ -24,8 +28,10 @@ export const useSession = create<SessionState>((set) => ({
   vault: null,
   services: null,
   pendingRecoveryCode: null,
+  recoveryCodeMissing: false,
   fatalMessage: null,
   preferredUserId: null,
+  hasUsers: false,
   set: (p) => set(p),
 }));
 

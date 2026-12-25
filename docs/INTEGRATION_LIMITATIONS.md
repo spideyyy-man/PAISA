@@ -50,7 +50,7 @@ SMS work starts only when **all** hold:
 2. If Play: the Permissions Declaration Form is approved for "SMS-based money management". If private: the restricted-settings and verification behaviour is tested on each target phone.
 3. A per-sender allow-list design is approved (only known bank/UPI sender IDs are parsed; everything else is discarded unread, so personal SMS are never stored).
 
-Until then the `sms` row in `collection_health` reads `permission_state = 'unavailable'`, and Collection preferences explains why in plain language.
+Until then the `sms` row in `collection_health` reads `permission_state = 'unavailable'`, and Transaction collection explains why in plain language.
 
 ### 2.5 SIM / subscription mapping facts [L]
 

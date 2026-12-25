@@ -1,5 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
+import { Appearance } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { nativeCrypto } from './modules/paisa-crypto';
@@ -8,6 +9,9 @@ import { boot, watchAppState } from './src/app/sessionController';
 import Constants from 'expo-constants';
 import { expoFiles, expoScreenSecurity } from './src/platform/expoFiles';
 import { deviceClock, expoDatabaseOpener, expoIds, expoSecureStore, expoTracker } from './src/platform/expoPlatform';
+
+// Paisa is dark only; without this the native date and time pickers open light on phones in light mode.
+Appearance.setColorScheme('dark');
 
 /** Composition root: the only place that wires real device adapters (ARCHITECTURE §4). */
 export default function App() {

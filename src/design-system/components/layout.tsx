@@ -5,7 +5,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Circle, Defs, Line, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { Icon, type IconName } from '../icons';
 import { usePressScale } from '../motion';
-import { colors, pagePadding, radius, size, space, type } from '../tokens';
+import { colors, pagePadding, pressedStyle, radius, size, space, type } from '../tokens';
+import { SwitchTrack } from './selection';
 
 /** Grid at 6% white, a few arcs top-right, one faint lime glow (DESIGN_SYSTEM §4). Rendered once, memoised. */
 export const GeometricBackground = memo(function GeometricBackground() {
@@ -100,7 +101,7 @@ export function ScreenHeader({ title, onBack, right, subtitle }: { title: string
     <View style={styles.header}>
       {onBack ? <IconButton icon="arrow-left" label="Back" onPress={onBack} /> : null}
       <View style={styles.flex}>
-        <Text style={onBack ? type.section : type.page} accessibilityRole="header" numberOfLines={1}>
+        <Text style={onBack ? type.section : type.page} accessibilityRole="header" numberOfLines={2}>
           {title}
         </Text>
         {subtitle ? <Text style={type.caption}>{subtitle}</Text> : null}
@@ -113,11 +114,11 @@ export function ScreenHeader({ title, onBack, right, subtitle }: { title: string
 export function SectionHeader({ title, action, onAction }: { title: string; action?: string; onAction?: () => void }) {
   return (
     <View style={styles.section}>
-      <Text style={type.section} accessibilityRole="header">
+      <Text style={[type.section, styles.flex]} accessibilityRole="header">
         {title}
       </Text>
       {action && onAction ? (
-        <Pressable accessibilityRole="button" accessibilityLabel={`${action}: ${title}`} onPress={onAction} hitSlop={12}>
+        <Pressable accessibilityRole="button" accessibilityLabel={`${action}: ${title}`} onPress={onAction} hitSlop={14} style={({ pressed }) => pressed && pressedStyle}>
           <Text style={[type.bodyMedium, { color: colors.lime }]}>{action} ›</Text>
         </Pressable>
       ) : null}
@@ -125,13 +126,22 @@ export function SectionHeader({ title, action, onAction }: { title: string; acti
   );
 }
 
-export function IconButton({ icon, label, onPress, badge, color = colors.white }: { icon: IconName; label: string; onPress: () => void; badge?: number; color?: string }) {
+/** `badgeWord` finishes the spoken count: "Notifications, 2 new", "Filters, 2 active". */
+export function IconButton({ icon, label, onPress, badge, badgeWord = 'new', color = colors.white, disabled }: { icon: IconName; label: string; onPress: () => void; badge?: number; badgeWord?: string; color?: string; disabled?: boolean }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={badge ? `${label}, ${badge} new` : label} onPress={onPress} style={styles.iconButton} hitSlop={4}>
-      <Icon name={icon} color={color} />
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={badge ? `${label}, ${badge} ${badgeWord}` : label}
+      accessibilityState={{ disabled: !!disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.iconButton, pressed && pressedStyle]}
+      hitSlop={4}
+    >
+      <Icon name={icon} color={disabled ? colors.disabled : color} />
       {badge ? (
         <View style={styles.badge}>
-          <Text style={[type.badge, { color: colors.onLime }]}>{badge > 9 ? '9+' : badge}</Text>
+          <Text style={[type.badge, { color: colors.onLime }]} maxFontSizeMultiplier={1.3}>{badge > 9 ? '9+' : badge}</Text>
         </View>
       ) : null}
     </Pressable>
@@ -144,32 +154,58 @@ export function Card({ children, onPress, style, accessibilityLabel }: { childre
   // The press wrapper is the flex child, so it has to carry the card's share of the row.
   return (
     <Animated.View style={[press.style, style?.flex ? { flex: style.flex } : null]}>
-      <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress} onPressIn={press.onPressIn} onPressOut={press.onPressOut} style={[styles.card, style]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} onPress={onPress} onPressIn={press.onPressIn} onPressOut={press.onPressOut} style={({ pressed }) => [styles.card, style, pressed && pressedStyle]}>
         {children}
       </Pressable>
     </Animated.View>
   );
 }
 
+type ListRowProps = {
+  icon?: IconName;
+  iconColor?: string;
+  title: string;
+  detail?: string;
+  onPress?: () => void;
+  right?: ReactNode;
+  tone?: 'danger';
+  /** Makes the whole row one switch; replaces `onPress` and `right`. */
+  toggle?: { value: boolean; onChange: (v: boolean) => void };
+};
+
 /** A tappable settings/list row with icon, title, optional detail and chevron. */
-export function ListRow({ icon, title, detail, onPress, right, tone }: { icon?: IconName; title: string; detail?: string; onPress?: () => void; right?: ReactNode; tone?: 'danger' }) {
+export function ListRow({ icon, iconColor = colors.grey, title, detail, onPress, right, tone, toggle }: ListRowProps) {
   const color = tone === 'danger' ? colors.danger : colors.white;
   const body = (
     <>
       {icon ? (
         <View style={styles.rowIcon}>
-          <Icon name={icon} color={tone === 'danger' ? colors.danger : colors.grey} size={20} />
+          <Icon name={icon} color={tone === 'danger' ? colors.danger : iconColor} size={20} />
         </View>
       ) : null}
       <View style={styles.flex}>
         <Text style={[type.bodyMedium, { color }]}>{title}</Text>
         {detail ? <Text style={type.caption}>{detail}</Text> : null}
       </View>
-      {right ?? (onPress ? <Icon name="chevron-right" color={colors.grey} size={20} /> : null)}
+      {toggle ? <SwitchTrack value={toggle.value} /> : right ? <View style={styles.rowRight}>{right}</View> : onPress ? <Icon name="chevron-right" color={colors.grey} size={20} /> : null}
     </>
   );
+  if (toggle) {
+    return (
+      <Pressable
+        accessibilityRole="switch"
+        accessibilityLabel={title}
+        accessibilityHint={detail}
+        accessibilityState={{ checked: toggle.value }}
+        onPress={() => toggle.onChange(!toggle.value)}
+        style={({ pressed }) => [styles.listRow, pressed && pressedStyle]}
+      >
+        {body}
+      </Pressable>
+    );
+  }
   return onPress ? (
-    <Pressable accessibilityRole="button" accessibilityLabel={right ? undefined : detail ? `${title}. ${detail}` : title} onPress={onPress} style={styles.listRow}>
+    <Pressable accessibilityRole="button" accessibilityLabel={right ? undefined : detail ? `${title}. ${detail}` : title} onPress={onPress} style={({ pressed }) => [styles.listRow, pressed && pressedStyle]}>
       {body}
     </Pressable>
   ) : (
@@ -187,10 +223,11 @@ const styles = StyleSheet.create({
   content: { paddingHorizontal: pagePadding, gap: space.lg },
   footer: { paddingHorizontal: pagePadding, paddingTop: space.md, backgroundColor: colors.bg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.divider, gap: space.sm },
   header: { flexDirection: 'row', alignItems: 'center', gap: space.sm, minHeight: 56 },
-  section: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: space.sm },
+  section: { flexDirection: 'row', alignItems: 'center', gap: space.md, marginTop: space.sm },
   iconButton: { width: size.touch, height: size.touch, alignItems: 'center', justifyContent: 'center', borderRadius: size.touch / 2 },
-  badge: { position: 'absolute', top: 6, right: 4, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  badge: { position: 'absolute', top: 6, right: 4, minWidth: 18, minHeight: 18, borderRadius: 9, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
   card: { backgroundColor: colors.card, borderRadius: radius.card, padding: space.lg },
   listRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: 60, paddingVertical: space.sm },
-  rowIcon: { width: 40, height: 40, borderRadius: radius.input, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
+  rowRight: { maxWidth: '50%', flexShrink: 0, alignItems: 'flex-end' },
+  rowIcon: { width: 40, height: 40, borderRadius: radius.input, backgroundColor: colors.elevated, alignItems: 'center', justifyContent: 'center' },
 });

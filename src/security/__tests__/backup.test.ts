@@ -83,7 +83,18 @@ describe('backup and restore (W5)', () => {
     const restored = servicesForVault(r.value.vault.db, s.clock, nodeIds);
     expect(await balance(restored, s.acct.id)).toBe(960000);
     const dup = await other.restoreAsNewUser({ fileText: b.value.text, secret: alice.password, newPassword: 'new-pass-word-5', rememberMe: false });
-    expect(!dup.ok && dup.error.code).toBe('conflict');
+    expect(!dup.ok && dup.error).toMatchObject({ code: 'conflict', message: expect.stringMatching(/Lost recovery code.*finish or skip setup.*Settings > Restore/) });
+  });
+
+  it('gets the data back after password and code are lost: erase the locked space, then restore the backup', async () => {
+    const s = await setup();
+    const b = await s.auth.exportBackup({ userId: s.vault.userId, password: alice.password, db: s.vault.db, appVersion: '1.0.0' });
+    if (!b.ok) throw new Error();
+    const erased = await s.auth.resetForgottenUser({ phone: alice.phone, newPassword: 'fresh-tiger-88', confirmPhrase: 'ERASE', rememberMe: false });
+    if (!erased.ok) throw new Error(erased.error.message);
+    const r = await s.auth.restoreReplace({ userId: erased.value.vault.userId, password: 'fresh-tiger-88', fileText: b.value.text, secret: alice.password, rememberMe: false, closeCurrent: async () => undefined });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(await balance(servicesForVault(r.value.db, s.clock, nodeIds), s.acct.id)).toBe(960000);
   });
 
   it('refuses to replace my data with someone else’s backup', async () => {

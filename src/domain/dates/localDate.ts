@@ -8,7 +8,8 @@ const LOCAL_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 export function isLocalDate(value: string): value is LocalDate {
   if (!LOCAL_DATE.test(value)) return false;
   const d = new Date(`${value}T00:00:00Z`);
-  return d.toISOString().slice(0, 10) === value;
+  // Some engines give an invalid date for 30 Feb, and toISOString would throw on it.
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
 }
 
 export function asLocalDate(value: string): LocalDate {
@@ -72,6 +73,13 @@ export function monthsBetween(range: LocalDateRange): LocalDate[] {
 
 export function daysBetween(a: LocalDate, b: LocalDate): number {
   return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+}
+
+/** `previous` cut to as many days as `range` has had by `today`; all of it when `range` is over or has not begun. */
+export function comparableRange(range: LocalDateRange, previous: LocalDateRange, today: LocalDate): LocalDateRange {
+  if (today < range.start || today >= range.end) return previous;
+  const end = addDays(previous.start, daysBetween(range.start, today));
+  return { start: previous.start, end: end < previous.end ? end : previous.end };
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

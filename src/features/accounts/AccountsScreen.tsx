@@ -3,7 +3,7 @@ import type { CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import type { AccountKind } from '../../domain/accounts/account';
+import { displayBalance, type AccountKind } from '../../domain/accounts/account';
 import { AccountCard, Button, Card, colors, EmptyState, ErrorState, FilterChip, IconButton, MoneyText, Screen, SectionHeader, SkeletonRows, space, type, useMoney } from '../../design-system';
 import type { AppStackParams, TabParams } from '../../app/navigation/routes';
 import { useServices } from '../../app/state/session';
@@ -35,17 +35,19 @@ export function AccountsScreen({ navigation }: Props) {
 
   const { accounts, archived, totals } = state.data;
   const visible = accounts.filter((a) => !MATCH[filter] || MATCH[filter]!.includes(a.kind));
-  const assets = visible.filter((a) => a.kind !== 'credit_card');
-  const cards = visible.filter((a) => a.kind === 'credit_card');
+  // An overpaid card counts as an asset in the totals, so it is listed there too.
+  const owed = (a: (typeof accounts)[number]) => a.kind === 'credit_card' && a.calculated <= 0;
+  const assets = visible.filter((a) => !owed(a));
+  const cards = visible.filter(owed);
   const card = (a: (typeof accounts)[number], dim?: boolean) => (
-    <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={a.pending} reconciliation={reconciliationLabel(a.reconciliation, money.format)} archived={dim} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
+    <AccountCard key={a.id} name={a.name} kind={a.kind} institution={a.institution} last4={a.last4} balance={a.displayBalance} pending={displayBalance(a.kind, a.pending)} reconciliation={reconciliationLabel(a.reconciliation, money.format)} archived={dim} onPress={() => navigation.navigate('AccountDetails', { id: a.id })} />
   );
 
   return (
     <Screen tabBarSpace onRefresh={refetch} refreshing={refreshing}>
       {header}
       {accounts.length === 0 ? (
-        <EmptyState icon="wallet" title="No accounts" body="Add your bank accounts, wallets, cash and cards to start tracking." action="Add account" onAction={() => navigation.navigate('AccountForm')} />
+        <EmptyState icon="wallet" title={archived.length ? 'No active accounts' : 'No accounts'} body="Add your bank accounts, wallets, cash and cards to start tracking." action="Add account" onAction={() => navigation.navigate('AccountForm')} />
       ) : (
         <>
           <Card style={styles.summary}>
@@ -59,7 +61,8 @@ export function AccountsScreen({ navigation }: Props) {
             </View>
             <View style={[styles.sumCol, styles.full]}>
               <Text style={type.caption}>Net position · calculated from your records, not a live bank balance</Text>
-              <MoneyText value={totals.netPosition} style={type.cardTitle} tone={totals.netPosition < 0 ? 'expense' : 'neutral'} />
+              <MoneyText value={totals.netPosition} style={type.metric} tone={totals.netPosition < 0 ? 'expense' : 'neutral'} />
+              {archived.some((a) => a.calculated !== 0) ? <Text style={type.caption}>Includes archived accounts that still have a balance.</Text> : null}
             </View>
           </Card>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm }}>
@@ -72,14 +75,14 @@ export function AccountsScreen({ navigation }: Props) {
           {cards.length ? <SectionHeader title="Liabilities" /> : null}
           {cards.map((a) => card(a))}
           {visible.length === 0 ? <Text style={[type.body, { color: colors.grey }]}>No accounts of this type.</Text> : null}
-          {archived.length ? (
-            <>
-              <Button label={showArchived ? 'Hide archived' : `Show archived (${archived.length})`} variant="ghost" onPress={() => setShowArchived(!showArchived)} />
-              {showArchived ? archived.map((a) => card(a, true)) : null}
-            </>
-          ) : null}
         </>
       )}
+      {archived.length ? (
+        <>
+          <Button label={showArchived ? 'Hide archived' : `Show archived (${archived.length})`} variant="ghost" onPress={() => setShowArchived(!showArchived)} />
+          {showArchived ? archived.map((a) => card(a, true)) : null}
+        </>
+      ) : null}
     </Screen>
   );
 }

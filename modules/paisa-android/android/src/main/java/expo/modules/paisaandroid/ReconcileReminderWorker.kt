@@ -27,6 +27,7 @@ class ReconcileReminderWorker(
 ) : Worker(appContext, params) {
 
   override fun doWork(): Result {
+    PaisaNotificationListenerService.ensureBound(applicationContext)
     val prefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     if (!prefs.getBoolean(KEY_ENABLED, false)) return Result.success()
 
@@ -72,6 +73,7 @@ class ReconcileReminderWorker(
 
     val notif = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_paisa)
+      .setColor(PAISA_LIME)
       .setContentTitle(title)
       .setContentText(body)
       .setAutoCancel(true)
@@ -166,10 +168,12 @@ class ReconcileBootReceiver : BroadcastReceiver() {
     val action = intent?.action ?: return
     if (
       action == Intent.ACTION_BOOT_COMPLETED ||
+      action == Intent.ACTION_MY_PACKAGE_REPLACED ||
       action == Intent.ACTION_TIMEZONE_CHANGED ||
       action == Intent.ACTION_TIME_CHANGED
     ) {
       ReconcileReminderWorker.rescheduleIfEnabled(context)
+      PaisaNotificationListenerService.ensureBound(context)
     }
   }
 }

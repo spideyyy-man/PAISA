@@ -46,7 +46,7 @@ calculated_balance(account) =
 ```
 
 - [D] Entries dated **before** the opening date are history: they count in analytics but **not** in the balance, because the opening balance already contains them. The UI shows the note "Before opening date — not part of balance".
-- [R] `pending` amounts are shown separately as "Pending: −₹x". They never change the calculated balance.
+- [R] `pending` amounts are shown separately as "Pending: −₹x". They never change the calculated balance. On a credit card the pending amount is shown as a change in what is owed, so a pending purchase of ₹500 reads "Pending: ₹500" beside the outstanding figure.
 - [R] The label is always **"Calculated balance"**. The word "live" is never used, and no "verified" badge appears unless a reconciliation matched on that date.
 
 ### 2.2 Three balance figures per account [R]
@@ -166,7 +166,7 @@ The gate is that the amount must be equal. A different amount never becomes a ca
 | Outcome | Rule |
 |---|---|
 | **Auto-link** (`link_method = auto_exact`) | Reference equal **and** amount equal **and** account equal **and** exactly one such transaction exists **and** that transaction has no other evidence from the same source. The link is reversible in Transaction details. |
-| **Review candidate** | Score ≥ 35 (≥ 40 when both sides carry different references) and not auto-linked → `match_candidates` row, evidence state `needs_review`. |
+| **Review candidate** | Score ≥ 35 (≥ 40 when both sides carry different references) and not auto-linked → `match_candidates` row, evidence state `needs_review`. Two different references of the same kind (for example both 12-digit UPI numbers) are two payments and are never a candidate. |
 | **Unmatched** | No candidate at that score → evidence `needs_review` (user may create a transaction or ignore it). In the CSV preview, unmatched rows can be bulk-confirmed as new transactions. |
 | [R] **Never** | Silently merge on a score, or auto-create transactions from SMS/notification evidence. |
 
@@ -174,12 +174,19 @@ The gate is that the amount must be equal. A different amount never becomes a ca
 
 Order: explicit import account (CSV) → alias match (`account_aliases`, exactly one hit) → SIM subscription mapping (Phase 2, exactly one confirmed mapping) → **otherwise Review Centre**. Ambiguity (two or more hits) is never guessed.
 
+- An account number shown in the message is tried before a UPI ID.
+- An app's linked account is not used when the message shows digits that are not that account's.
+- An SMS or app alert of a reversal with no matching original is posted as a completed, unclassified credit.
+
 ### 5.1 Automatic filing of captured payments
 Setting `auto_file_captured` (on unless turned off). Applies to completed SMS, notification and provider events once the account is known; shared receipts still ask.
 - Category: the user's last choice for the merchant, else a known merchant name (debits) or salary/interest wording (credits), else Uncategorised / Uncategorised income, flagged `needsReview`.
-- ATM, cash, wallet top-up and card-bill movements stay unclassified, as do merchants remembered as transfers or refunds.
+- ATM, cash, wallet top-up and card-bill movements stay unclassified, as do merchants remembered as transfers, and money coming in from a merchant remembered as a refund or as spending. A remembered refund does not affect the next purchase from that merchant, and does not replace its remembered spending category. When a later message names an unnamed payment that is still flagged and has no real category, it is filed again under that name.
 - A debit and a credit with the same UPI reference in two of the user's accounts become one transfer. Without a shared reference they are never merged.
-- A flagged transaction can still be reclassified, including into a transfer.
+- Statement rows follow the same own-money rule: card bills, ATM and cash, wallet top-ups, self transfers and refunds move the balance but are created unclassified and flagged `needsReview`, so they are not counted as spending or income until sorted. The same applies when a row left for review is created later: it needs no category. Other statement rows use the same category order as captured payments (last choice for the merchant, known name, Uncategorised) but are not flagged. A row whose merchant is remembered as a transfer, or money in from a merchant remembered as a refund or as spending, is created unclassified and flagged.
+- A flagged transaction, and any expense or income row from a statement, can still be reclassified, including into a transfer. The matching row on the other account is folded into that transfer unless the user has edited it.
+- SMS and app alerts that were waiting for an account are linked to a payment with the same reference, amount and direction once another captured message records it. A payment typed by hand or imported does not link them.
+- The same amount and direction on two accounts within a day, seen by different sources, is flagged in Pending and never merged on its own.
 
 ## 6. Reconciliation [R]
 
@@ -187,6 +194,7 @@ Setting `auto_file_captured` (on unless turned off). Applies to completed SMS, n
 2. The system computes the calculated balance as of that date (§2.1, restricted to `occurred_local_date ≤ date`).
 3. `difference = statement − calculated`. If it is zero → `matched`. Otherwise → `difference_open`.
 4. The user resolves it by (a) finding missing or duplicate transactions (deep link to the account's filtered list), (b) recording an `adjustment` with reason `reconciliation` (`resolved_with_adjustment`), or (c) accepting the difference with a note (`difference_accepted`).
+5. Only the check with the newest statement date counts as an open difference to resolve, and only for accounts that are not archived. An older open difference can be checked again or accepted with a note, but not adjusted, because an adjustment on that date would break the newer check.
 
 ## 7. Invariants checked by tests
 

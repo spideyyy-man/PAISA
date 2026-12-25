@@ -18,14 +18,20 @@ function Coin({ delay, x }: { delay: number; x: number }) {
  */
 export function CoinLoader() {
   const off = useMotionOff();
+  const o = useSharedValue(0);
+  useEffect(() => {
+    // A quick local read finishes before this shows, so the loader does not flash.
+    o.set(withDelay(250, withTiming(1, { duration: off ? 0 : 100 })));
+  }, [off, o]);
+  const fade = useAnimatedStyle(() => ({ opacity: o.value }));
   return (
-    <View style={styles.wrap} accessibilityLabel="Loading your data" accessibilityRole="progressbar">
+    <Animated.View style={[styles.wrap, fade]} accessible accessibilityLabel="Loading your data" accessibilityRole="progressbar">
       <View style={styles.stage}>
         {off ? null : [0, 300, 600].map((d, i) => <Coin key={d} delay={d} x={(i - 1) * 18} />)}
         <Icon name="wallet" color={colors.lime} size={44} />
       </View>
       <Text style={type.caption}>Loading your data…</Text>
-    </View>
+    </Animated.View>
   );
 }
 

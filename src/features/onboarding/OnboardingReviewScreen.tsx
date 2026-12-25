@@ -1,17 +1,23 @@
-import { useState } from 'react';
 import { Text } from 'react-native';
 import { ACCOUNT_KIND_LABEL } from '../../domain/accounts/account';
-import { Button, Card, colors, ListRow, MoneyText, Screen, ScreenHeader, SectionHeader, SkeletonRows, type } from '../../design-system';
+import { ok } from '../../shared/result';
+import { Banner, Button, Card, colors, ErrorState, ListRow, MoneyText, Screen, ScreenHeader, SectionHeader, SkeletonRows, type } from '../../design-system';
 import type { OnboardingScreen } from '../../app/navigation/routes';
 import { completeOnboarding } from '../../app/sessionController';
 import { useServices } from '../../app/state/session';
 import { unwrap, useQuery } from '../../app/useQuery';
+import { useSubmit } from '../../app/useSubmit';
+
+const finishSetup = async () => {
+  await completeOnboarding();
+  return ok(undefined);
+};
 
 /** S14 + S15 / P-10. Summarises real configuration; completion is recorded only when the user confirms. */
 export function OnboardingReviewScreen({ navigation }: OnboardingScreen<'Review'>) {
   const services = useServices();
-  const [done, setDone] = useState(false);
-  const { state } = useQuery(
+  const finish = useSubmit<void>(finishSetup, undefined, 0);
+  const { state, refetch } = useQuery(
     async () => {
       const [accounts, sources, health] = await Promise.all([unwrap(services.accounts.listWithBalances()), services.catalog.listPaymentSources(), services.catalog.collectionHealth()]);
       return { accounts, sources, health };
@@ -19,19 +25,24 @@ export function OnboardingReviewScreen({ navigation }: OnboardingScreen<'Review'
     ['accounts', 'paymentSources', 'collection'],
   );
 
-  const finish = async () => {
-    setDone(true);
-    await completeOnboarding();
-  };
-
   return (
-    <Screen footer={<Button label="Finish setup" arrow="forward" onPress={finish} success={done} />}>
+    <Screen
+      footer={
+        <>
+          {finish.formError ? <Banner tone="danger" text={finish.formError} /> : null}
+          <Button label="Finish setup" arrow="forward" onPress={finish.submit} loading={finish.busy} failures={finish.failures} />
+        </>
+      }
+    >
       <ScreenHeader title="Review" onBack={navigation.goBack} subtitle="Step 2 of 2 · everything can be changed later" />
-      {state.status !== 'ready' ? (
+      {state.status === 'error' ? (
+        <ErrorState message={state.message} onRetry={refetch} />
+      ) : state.status !== 'ready' ? (
         <SkeletonRows count={3} />
       ) : (
         <>
-          <SectionHeader title={`Accounts (${state.data.accounts.accounts.length})`} action="Edit" onAction={() => navigation.navigate('Accounts')} />
+          <SectionHeader title={`Accounts (${state.data.accounts.accounts.length})`} action="Edit" onAction={() => navigation.popTo('Accounts')} />
+          {state.data.accounts.accounts.length === 0 ? <Text style={type.caption}>None yet. You can add them later from Home.</Text> : null}
           {state.data.accounts.accounts.map((a) => (
             <ListRow key={a.id} icon="wallet" title={a.name} detail={ACCOUNT_KIND_LABEL[a.kind]} right={<MoneyText value={a.displayBalance} />} />
           ))}

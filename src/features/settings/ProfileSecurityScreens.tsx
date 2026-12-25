@@ -3,7 +3,7 @@ import { Text } from 'react-native';
 import { maskPhone } from '../../domain/auth/credentials';
 import type { AppError } from '../../domain/errors';
 import { err, type Result } from '../../shared/result';
-import { Banner, Button, Card, colors, ListRow, Screen, ScreenHeader, SectionHeader, SelectField, TextField, Toggle, type } from '../../design-system';
+import { Banner, Button, Card, colors, ListRow, Screen, ScreenHeader, SectionHeader, SelectField, TextField, type } from '../../design-system';
 import type { AppScreen } from '../../app/navigation/routes';
 import { setScreenshotsBlocked } from '../../app/sessionController';
 import { usePreferences } from '../../app/state/preferences';
@@ -20,11 +20,12 @@ export function ProfileScreen({ navigation }: AppScreen<'Profile'>) {
     if (r.ok) set({ vault: { ...vault, displayName: name.trim() } });
     return r;
   }, [auth, vault, name, set]);
-  const { submit, busy, success, fieldErrors } = useSubmit(action, () => navigation.goBack());
+  const { submit, busy, success, fieldErrors, formError, failures } = useSubmit(action, () => navigation.goBack());
   return (
-    <Screen footer={<Button label="Save" onPress={submit} loading={busy} success={success} />}>
+    <Screen footer={<Button label="Save" onPress={submit} loading={busy} success={success} failures={failures} />}>
       <ScreenHeader title="Profile" onBack={navigation.goBack} />
       <TextField label="Name" value={name} onChangeText={setName} maxLength={40} error={fieldErrors.displayName} />
+      {formError && !fieldErrors.displayName ? <Banner tone="danger" text={formError} /> : null}
       <Card>
         <ListRow icon="smartphone" title={vault ? maskPhone(vault.phone) : ''} detail="Phone number: your local sign-in name. It is not verified by any server and cannot be changed in this version." />
       </Card>
@@ -41,9 +42,20 @@ export function SecurityScreen({ navigation }: AppScreen<'Security'>) {
   const autoLock = usePreferences((s) => s.autoLockMinutes);
   const blockScreenshots = usePreferences((s) => s.blockScreenshots);
   const setPrefs = usePreferences((s) => s.set);
+  const [error, setError] = useState<string | null>(null);
+
+  /** The control goes back to what is really stored when the change could not be saved. */
+  const save = (change: () => Promise<unknown>, restore: () => unknown) => {
+    setError(null);
+    void change().catch(async () => {
+      setError('Could not save that change. Try again.');
+      await restore();
+    }).catch(() => undefined);
+  };
   return (
     <Screen>
       <ScreenHeader title="Security" onBack={navigation.goBack} />
+      {error ? <Banner tone="danger" text={error} /> : null}
       <Card>
         <ListRow icon="key-round" title="Change password" onPress={() => navigation.navigate('ChangePassword')} />
         <ListRow icon="shield" title="Recovery code" detail="Generate a replacement recovery code (requires your password)" onPress={() => navigation.navigate('RecoveryCode')} />
@@ -55,7 +67,7 @@ export function SecurityScreen({ navigation }: AppScreen<'Security'>) {
           icon="eye-off"
           title="Block screenshots"
           detail="Hides Paisa in Android Recents and blocks screenshots while open."
-          right={<Toggle label="Block screenshots" value={blockScreenshots} onChange={(v) => void setScreenshotsBlocked(v)} />}
+          toggle={{ value: blockScreenshots, onChange: (v) => save(() => setScreenshotsBlocked(v), () => setScreenshotsBlocked(!v)) }}
         />
       </Card>
       <SelectField
@@ -64,7 +76,7 @@ export function SecurityScreen({ navigation }: AppScreen<'Security'>) {
         options={LOCK_OPTIONS}
         onChange={(v) => {
           setPrefs({ autoLockMinutes: Number(v) });
-          void services.catalog.setSetting('auto_lock_minutes', Number(v));
+          save(() => services.catalog.setSetting('auto_lock_minutes', Number(v)), () => setPrefs({ autoLockMinutes: autoLock }));
         }}
       />
       <SectionHeader title="How your data is protected" />

@@ -38,7 +38,7 @@ Global rule for every page's **offline** state: Paisa never needs the network, s
 | P-06 | Onboarding intro | S10 | Live | ☑ |
 | P-07 | Add / edit account (shared by onboarding) | S41, S11 | Live | ☑ |
 | P-08 | Payment source mapping | S12, S7B | Live | ☑ |
-| P-09 | Collection preferences | S13, S76 | Live | ☑ |
+| P-09 | Transaction collection | S13, S76 | Live | ☑ |
 | P-10 | Onboarding review + completion | S14, S15 | Live | ☑ |
 | P-11 | Accounts overview | S40 | Live | ☑ |
 | P-12 | Account details + correct opening balance + archive | S42, S44 | Live | ☑ |
@@ -71,20 +71,21 @@ Authentication visuals (P-01 to P-05) are **structural only**. Their composition
 ## Fixed inputs per key page (from the brief; each full spec must satisfy these)
 
 ### P-17 Home dashboard
-Sections in order: greeting + avatar (→ Settings) + notification bell (badge = derived count) → **Net position card** (calculated label, privacy eye toggle, assets / liabilities lines) → **2×2 grid**: Income (month), Expenses (month, net of refunds), Net cash flow, Transaction count → Review banner (only if items > 0) → Quick actions (Expense, Income, Transfer) → Account summary (top 4 + "See all") → Spending breakdown (donut of top 5 categories + Other; → Analytics/Category) → Recent transactions (5; → details; "See all" → Transactions) → Collection health card (manual ✓, CSV last import date, SMS "Not available").
-Rules: every value from `CalculateDashboardSummary` (FINANCIAL_RULES §4). Count-up only after load. A skeleton, never a 0, while loading. The empty vault state is a "Add your first account" CTA, not zeros styled as data. The coin animation is decorative, first load only.
+Sections in order: greeting + avatar (→ Settings) + privacy eye toggle + notification bell (badge = derived count) → warning banners, payments-to-check strip and reconcile reminder (with Not today), when they apply → **Spent today / This month card** (→ today's transactions; says how much captured money is waiting and not counted) → quick actions (Expense, Income, Transfer; after the first record) → monthly budgets (4, then "Show all") → spending breakdown (donut of top 5 + Other) → **2×2 grid**: Income, Expenses (net of refunds), Net cash flow, Transaction count → Recent transactions (5; "See all" → Transactions) → **Net position card** (calculated label, assets / liabilities lines) → account summary (top 4 + "See all") → Collection health card.
+With an account but no transactions, a "Record your first payment" card replaces the Spent today card, donut, grid and Recent.
+Rules: every value from `CalculateDashboardSummary` (FINANCIAL_RULES §4). Amounts are not animated. A skeleton, never a 0, while loading. The empty vault state is a "Add your first account" CTA, not zeros styled as data. The coin animation is decorative, first load only.
 
 ### P-14 Transactions
 Header + search icon (expands) · period selector (This month default · Last month · Custom) · period summary (income, expenses, net; transfers excluded with the sub-line "Transfers not counted") · type chips: All, Income, Expense, Transfer, Refund, Pending · filter button (badge = active count) → sheet: date, account, category, type, status, source, amount range · list grouped by `occurred_local_date` with sticky date headers and day subtotals · rows per DESIGN_SYSTEM TransactionRow · keyset pagination 50/page · states: loading skeleton rows, empty (no transactions yet → Add CTA), no results (filters → "Clear filters"), error (retry), end of list. Search covers merchant, description, category, account and reference/UTR.
 
 ### P-11 Accounts
-Header + add button · summary card: Total assets / Liabilities outstanding / Net (each labelled "calculated") · kind chips: All, Bank (savings+current), Wallets, Cash, Credit cards · list of AccountCards grouped Assets then Liabilities · reconciliation badge per card (Reconciled on 12 Nov · Difference ₹x · Never reconciled) · archived accounts in a collapsed section.
+Header + add button · summary card: Total assets / Liabilities outstanding / Net (each labelled "calculated") · kind chips: All, Bank (savings+current), Wallets, Cash, Credit cards · list of AccountCards grouped Assets then Liabilities · reconciliation badge per card (Reconciled on 12 Nov · Difference ₹x · Records changed since 12 Nov check · Never reconciled) · archived accounts in a collapsed section.
 
 ### P-13 Add transaction
 Step 1 type tiles: Expense, Income, Transfer, Refund (+ "More": Cash withdrawal, Cash deposit as Transfer presets). Entry: AmountInput → description → account (default from settings) → category (expense/income) → date & time (default now) → reference (optional) → notes. Transfer: from, to (pickers exclude the other selection; invalid combinations disabled with a reason), amount, date, optional fee. Refund: pick original (search recent expenses), the remaining refundable amount shown, refund account (default = original's account), full/partial state shown. Save → the `CheckPossibleDuplicate` warning dialog (Save anyway / Review existing) → use case → success check → back.
 
 ### P-18 Analytics
-Range control (Month ‹ › · 3M · 6M · 12M · Custom) · overview: income vs expenses bars per month, net cash flow line · category donut + ranked list · tap segment → Transactions filtered · "View as list" for every chart · privacy mode masks axes and values · no-data state per chart.
+Range control (Week · Month · 3M · 6M · 12M, with ‹ › · Custom) · overview: income vs expenses bars per month, net cash flow line · day-by-day bars for periods of up to 31 days · category donut + ranked list · tap segment → Transactions filtered · "View as list" for every chart · privacy mode masks axes and values · no-data state per chart.
 
 ### P-20 Settings hub
 Groups: Profile · Security (password & recovery, Remember Me, auto-lock) · App preferences · Categories · Payment sources · Transaction collection + Collection health · Statement imports + Import history · Review Centre · Backup & restore · Switch user · Delete my data · About. Explanatory copy is required for local-only authentication, permission status, backup limitations, recovery consequences and account isolation. No cloud-sync controls. [R]

@@ -1,8 +1,9 @@
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSequence, withTiming } from 'react-native-reanimated';
 import { Icon, type IconName } from '../icons';
-import { useMotionOff, usePressScale, useSuccessPop } from '../motion';
-import { colors, motion, radius, size, space, type } from '../tokens';
+import { useMotionOff, usePressScale, useShake, useSuccessPop } from '../motion';
+import { colors, motion, pressedStyle, radius, size, space, type } from '../tokens';
 
 export type ButtonProps = {
   label: string;
@@ -11,6 +12,8 @@ export type ButtonProps = {
   loading?: boolean;
   /** Only set after the operation actually succeeded (DESIGN_SYSTEM §6.3). */
   success?: boolean;
+  /** Failed attempts, from useSubmit: the label shakes each time this rises. */
+  failures?: number;
   disabled?: boolean;
   /** 'forward' animates the arrow left→right on press; 'back' right→left. */
   arrow?: 'forward' | 'back';
@@ -20,14 +23,23 @@ export type ButtonProps = {
   testID?: string;
 };
 
-export function Button({ label, onPress, variant = 'primary', loading, success, disabled, arrow, icon, accessibilityHint, style, testID }: ButtonProps) {
+export function Button({ label, onPress, variant = 'primary', loading, success, failures = 0, disabled, arrow, icon, accessibilityHint, style, testID }: ButtonProps) {
   const press = usePressScale();
   const off = useMotionOff();
   const nudge = useSharedValue(0);
   const arrowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: nudge.value }] }));
   const pop = useSuccessPop(!!success);
+  const { style: shakeStyle, shake } = useShake();
   const inactive = disabled || loading || success;
   const fg = variant === 'primary' ? colors.onLime : variant === 'danger' ? colors.danger : colors.white;
+
+  const seenFailures = useRef(failures);
+  useEffect(() => {
+    if (failures > seenFailures.current) shake();
+    seenFailures.current = failures;
+    // shake only when another attempt fails, not when mounted after one
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failures]);
 
   const handlePress = () => {
     if (inactive) return;
@@ -49,7 +61,7 @@ export function Button({ label, onPress, variant = 'primary', loading, success, 
         onPress={handlePress}
         onPressIn={inactive ? undefined : press.onPressIn}
         onPressOut={press.onPressOut}
-        style={[styles.base, styles[variant], disabled && styles.disabled]}
+        style={({ pressed }) => [styles.base, styles[variant], pressed && !inactive && pressedStyle, disabled && styles.disabled]}
       >
         {success ? (
           <Animated.View style={pop}>
@@ -58,20 +70,20 @@ export function Button({ label, onPress, variant = 'primary', loading, success, 
         ) : loading ? (
           <ActivityIndicator color={fg} />
         ) : (
-          <View style={styles.row}>
+          <Animated.View style={[styles.row, shakeStyle]}>
             {arrow === 'back' ? (
               <Animated.View style={arrowStyle}>
                 <Icon name="arrow-left" color={fg} size={20} />
               </Animated.View>
             ) : null}
             {icon ? <Icon name={icon} color={fg} size={20} /> : null}
-            <Text style={[type.button, { color: fg }]}>{label}</Text>
+            <Text style={[type.button, styles.label, { color: fg }]}>{label}</Text>
             {arrow === 'forward' ? (
               <Animated.View style={arrowStyle}>
                 <Icon name="arrow-right" color={fg} size={20} />
               </Animated.View>
             ) : null}
-          </View>
+          </Animated.View>
         )}
       </Pressable>
     </Animated.View>
@@ -79,10 +91,11 @@ export function Button({ label, onPress, variant = 'primary', loading, success, 
 }
 
 const styles = StyleSheet.create({
-  base: { minHeight: size.control, borderRadius: radius.button, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.md },
+  base: { minHeight: size.control, borderRadius: radius.button, alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.md, paddingVertical: space.sm },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  label: { flexShrink: 1, textAlign: 'center' },
   primary: { backgroundColor: colors.lime },
-  secondary: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.divider },
+  secondary: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.outline },
   danger: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.danger },
   ghost: { backgroundColor: 'transparent', minHeight: size.touch },
   disabled: { opacity: 0.4 },

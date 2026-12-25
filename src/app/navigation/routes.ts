@@ -10,14 +10,19 @@ export type TransactionFilterParams = {
   statuses?: TxStatus[];
   accountIds?: string[];
   categoryIds?: string[];
+  /** Exact descriptions, as recorded; a refund goes by its purchase's. */
+  payees?: string[];
   label?: string;
+  /** The report the link came from: Android Back returns there while the link's filters are on. */
+  from?: 'Analytics';
 };
 
 export type AuthStackParams = {
   Welcome: undefined;
   SignIn: { userId?: string } | undefined;
   SignUp: undefined;
-  PasswordRecovery: undefined;
+  /** The user already chosen on Sign In, if any. */
+  PasswordRecovery: { userId?: string } | undefined;
   Restore: undefined;
 };
 

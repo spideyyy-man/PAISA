@@ -93,19 +93,20 @@ export function reminderUseCases(ctx: VaultContext) {
     return updateSettings({ snoozedUntilDate: today() }, opts);
   }
 
-  async function inAppReminder(): Promise<{ show: boolean; accountNames: string[]; notificationsDisabled: boolean }> {
+  async function inAppReminder(): Promise<{ show: boolean; accountId: string | null; accountNames: string[]; notificationsDisabled: boolean }> {
     const cfg = await getSettings();
     const t = today();
     const snoozed = cfg.snoozedUntilDate !== null && cfg.snoozedUntilDate >= t;
-    if (!cfg.enabled || snoozed) return { show: false, accountNames: [], notificationsDisabled: false };
+    if (!cfg.enabled || snoozed) return { show: false, accountId: null, accountNames: [], notificationsDisabled: false };
     const pending = await accountsNeedingReconciliation(t);
-    if (pending.length === 0) return { show: false, accountNames: [], notificationsDisabled: false };
+    if (pending.length === 0) return { show: false, accountId: null, accountNames: [], notificationsDisabled: false };
     const osEnabled = await paisaAndroid.areNotificationsEnabled();
     const nowMin = new Date(clock.now() + clock.tzOffsetMin() * 60_000).getUTCHours() * 60 + new Date(clock.now() + clock.tzOffsetMin() * 60_000).getUTCMinutes();
     const targetMin = cfg.hour * 60 + cfg.minute;
     const pastReminderTime = nowMin >= targetMin;
     return {
       show: !osEnabled || pastReminderTime,
+      accountId: pending[0]!.id,
       accountNames: pending.map((a) => a.name),
       notificationsDisabled: !osEnabled,
     };
@@ -115,7 +116,7 @@ export function reminderUseCases(ctx: VaultContext) {
    * Drains native notification spool into ingestion pipeline idempotently,
    * strictly gated on both per-vault collection enablement and device-level owner userId match.
    */
-  async function drainNativeNotifications(
+  async function drainOnce(
     ingest: (
       item:
         | { source: 'notification'; externalEventId: string; packageName: string; title: string | null; rawText: string; occurredAt: EpochMs; parserVersion: string }
@@ -135,6 +136,7 @@ export function reminderUseCases(ctx: VaultContext) {
     const items = await paisaAndroid.drainNotificationSpool(activeUserId);
     if (!items.length) return 0;
     const acked: string[] = [];
+    const failed = new Set<'sms' | 'notification'>();
     for (const item of items) {
       const isSms = item.packageName.startsWith(SMS_SPOOL_PREFIX);
       // An item whose source is off stays queued until it is turned back on.
@@ -151,11 +153,24 @@ export function reminderUseCases(ctx: VaultContext) {
               occurredAt: item.postedAt,
               parserVersion: item.parserVersion,
             },
-      );
+      ).catch(() => ({ ok: false }));
+      // One message that cannot be saved stays queued and must not hold back the ones after it.
       if (res.ok) acked.push(item.eventId);
+      else failed.add(isSms ? 'sms' : 'notification');
     }
     await paisaAndroid.acknowledgeNotificationSpool(activeUserId, acked);
+    for (const source of failed)
+      await repos.collection.recordEvent(source, { ok: false, message: 'A captured payment could not be saved. Paisa will try it again.' }, clock.now()).catch(() => undefined);
+    if (failed.size) events.emit('collection');
     return acked.length;
+  }
+
+  let lastDrain: Promise<unknown> = Promise.resolve();
+  /** One at a time: opening the app and a payment caught just then would otherwise read the same queue twice. */
+  function drainNativeNotifications(...args: Parameters<typeof drainOnce>): Promise<number> {
+    const run = lastDrain.then(() => drainOnce(...args));
+    lastDrain = run.catch(() => undefined);
+    return run;
   }
 
   return { getSettings, updateSettings, snoozeToday, accountsNeedingReconciliation, syncSchedule, inAppReminder, drainNativeNotifications };

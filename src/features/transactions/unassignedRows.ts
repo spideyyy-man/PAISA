@@ -1,5 +1,6 @@
 import type { EvidenceView } from '../../application/use-cases/review';
 import type { LocalDate, LocalDateRange } from '../../domain/dates/localDate';
+import { parsePaise } from '../../domain/money/paise';
 
 export type UnassignedItem = { evidence: EvidenceView; duplicate: boolean };
 
@@ -21,6 +22,7 @@ export function visibleUnassigned(
 ): UnassignedItem[] {
   if (f.postedOnlyFilter) return [];
   const q = f.text?.trim().toLowerCase();
+  const typed = q ? parsePaise(q) : null;
   return all.filter(({ evidence: e }) => {
     const d = e.localDate;
     if (f.range && d && (d < f.range.start || d > f.range.end)) return false;
@@ -29,7 +31,7 @@ export function visibleUnassigned(
     if (f.maxAmount !== undefined && (e.amount === null || e.amount > f.maxAmount)) return false;
     if (q) {
       const hay = [e.merchant, e.reference, e.sender, e.amount !== null ? (e.amount / 100).toFixed(2) : null].filter(Boolean).join(' ').toLowerCase();
-      if (!hay.includes(q)) return false;
+      if (!hay.includes(q) && !(typed?.ok && typed.value === e.amount)) return false;
     }
     return true;
   });

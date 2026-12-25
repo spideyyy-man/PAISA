@@ -27,6 +27,19 @@ describe('auth service (SECURITY_MODEL)', () => {
     expect([...secureStore.items.keys()]).toEqual(['paisa.registry.key']);
   });
 
+  it('says the key is gone only when the registry was locked with another key', async () => {
+    const failure = (name: string) => Object.assign(new Error(name), { name });
+    for (const [thrown, shown] of [
+      ['WrongDatabaseKeyError', 'RegistryKeyMissingError'],
+      ['EncryptionUnavailableError', 'EncryptionUnavailableError'],
+    ] as const) {
+      const secureStore = memorySecureStore();
+      const opener = { ...memoryOpener(), open: async () => Promise.reject(failure(thrown)) };
+      await expect(createAuthService({ opener, crypto: testCrypto, secureStore, clock: fixedClock(), ids: nodeIds })).rejects.toMatchObject({ name: shown });
+      expect(secureStore.items.size).toBe(0);
+    }
+  });
+
   it('rejects duplicates and weak input with field errors', async () => {
     const { auth } = await setup();
     await auth.signUp(alice);
@@ -50,7 +63,7 @@ describe('auth service (SECURITY_MODEL)', () => {
     await auth.signUp(alice);
     for (let i = 0; i < 5; i++) await auth.signIn({ ...alice, password: `wrong-pass-${i}` });
     const locked = await auth.signIn(alice);
-    expect(!locked.ok && locked.error.code).toBe('locked_out');
+    expect(!locked.ok && locked.error).toMatchObject({ code: 'locked_out', message: 'Too many wrong tries. Try again in 30 seconds, or use your recovery code.' });
     clock.advance(31_000);
     expect((await auth.signIn(alice)).ok).toBe(true);
   });
@@ -82,6 +95,59 @@ describe('auth service (SECURITY_MODEL)', () => {
     expect(good.ok).toBe(true);
     expect((await auth.signIn({ ...alice, password: 'blue-lemon-77' })).ok).toBe(true);
     expect((await auth.signIn(alice)).ok).toBe(false);
+  });
+
+  it('says how long to wait on the very attempt that locks', async () => {
+    const { auth } = await setup();
+    await auth.signUp(alice);
+    const wrong = () => auth.signIn({ ...alice, password: 'wrong-pass-1' });
+    for (let i = 0; i < 4; i++) await wrong();
+    const fifth = await wrong();
+    expect(!fifth.ok && fifth.error).toMatchObject({ code: 'locked_out', message: expect.stringContaining('30 seconds') });
+  });
+
+  it('lets the recovery code in while the password is locked, and unlocks it', async () => {
+    const { auth } = await setup();
+    const r = await auth.signUp(alice);
+    if (!r.ok) throw new Error();
+    for (let i = 0; i < 5; i++) await auth.signIn({ ...alice, password: 'wrong-pass-1' });
+    expect((await auth.recoverWithCode({ phone: alice.phone, recoveryCode: r.value.recoveryCode, newPassword: 'blue-lemon-77', rememberMe: false })).ok).toBe(true);
+    expect((await auth.signIn({ ...alice, password: 'blue-lemon-77' })).ok).toBe(true);
+  });
+
+  it('limits wrong recovery codes on their own, without locking the password', async () => {
+    const { auth, clock } = await setup();
+    const r = await auth.signUp(alice);
+    if (!r.ok) throw new Error();
+    const recover = (recoveryCode: string) => auth.recoverWithCode({ phone: alice.phone, recoveryCode, newPassword: 'blue-lemon-77', rememberMe: false });
+    for (let i = 0; i < 5; i++) await recover('AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-A');
+    const locked = await recover(r.value.recoveryCode);
+    expect(!locked.ok && locked.error).toMatchObject({ code: 'locked_out', message: 'Too many wrong codes. Try again in 30 seconds.' });
+    expect((await auth.signIn(alice)).ok).toBe(true);
+    clock.advance(31_000);
+    expect((await recover(r.value.recoveryCode)).ok).toBe(true);
+  });
+
+  it('explains a mistyped recovery code and does not count it', async () => {
+    const { auth } = await setup();
+    const r = await auth.signUp(alice);
+    if (!r.ok) throw new Error();
+    const slip = async (recoveryCode: string) => {
+      const x = await auth.recoverWithCode({ phone: alice.phone, recoveryCode, newPassword: 'blue-lemon-77', rememberMe: false });
+      return !x.ok && x.error.code === 'validation' ? x.error.fieldErrors.recoveryCode : null;
+    };
+    for (let i = 0; i < 6; i++) expect(await slip(r.value.recoveryCode.slice(0, -1))).toBe('The code has 26 characters. You entered 25.');
+    expect(await slip(`U${r.value.recoveryCode.slice(1)}`)).toMatch(/never contains the letter U/);
+    expect(await slip('')).toBe('Enter your recovery code.');
+    expect((await auth.recoverWithCode({ phone: alice.phone, recoveryCode: r.value.recoveryCode, newPassword: 'blue-lemon-77', rememberMe: false })).ok).toBe(true);
+  });
+
+  it('does not count an empty password as a wrong try when changing it', async () => {
+    const { auth } = await setup();
+    const r = await auth.signUp(alice);
+    if (!r.ok) throw new Error();
+    for (let i = 0; i < 6; i++) expect((await auth.changePassword({ userId: r.value.vault.userId, current: '', newPassword: 'blue-lemon-77' })).ok).toBe(false);
+    expect((await auth.signIn(alice)).ok).toBe(true);
   });
 
   it('changing the password needs the current password or recovery code', async () => {

@@ -62,8 +62,9 @@ const theme: Theme = {
 };
 
 function MainTabs() {
+  const off = useMotionOff();
   return (
-    <Tabs.Navigator tabBar={(p) => <TabBar {...p} />} screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.bg } }}>
+    <Tabs.Navigator tabBar={(p) => <TabBar {...p} />} screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.bg }, animation: off ? 'none' : 'fade' }}>
       <Tabs.Screen name="Home" component={HomeScreen} />
       <Tabs.Screen name="Pending" component={PendingScreen} />
       <Tabs.Screen name="Transactions" component={TransactionsScreen} />
@@ -76,7 +77,8 @@ function MainTabs() {
 /** Branches render from session state, so back can never return to auth or another user's screens. */
 export function RootNavigator() {
   const status = useSession((s) => s.status);
-  const pendingCode = useSession((s) => s.pendingRecoveryCode);
+  const showCode = useSession((s) => !!s.pendingRecoveryCode || s.recoveryCodeMissing);
+  const hasUsers = useSession((s) => s.hasUsers);
   const off = useMotionOff();
   const stack: NativeStackNavigationOptions = { headerShown: false, contentStyle: { backgroundColor: colors.bg }, animation: off ? 'none' : 'slide_from_right' };
 
@@ -90,7 +92,7 @@ export function RootNavigator() {
         ) : status === 'signedOut' ? (
           <Root.Screen name="AuthFlow">
             {() => (
-              <Auth.Navigator screenOptions={stack}>
+              <Auth.Navigator screenOptions={stack} initialRouteName={hasUsers ? 'SignIn' : 'Welcome'}>
                 <Auth.Screen name="Welcome" component={WelcomeScreen} />
                 <Auth.Screen name="SignIn" component={SignInScreen} />
                 <Auth.Screen name="SignUp" component={SignUpScreen} />
@@ -102,7 +104,7 @@ export function RootNavigator() {
         ) : status === 'onboarding' ? (
           <Root.Screen name="OnboardingFlow">
             {() => (
-              <Onboarding.Navigator screenOptions={stack} initialRouteName={pendingCode ? 'RecoveryCode' : 'Intro'}>
+              <Onboarding.Navigator screenOptions={stack} initialRouteName={showCode ? 'RecoveryCode' : 'Intro'}>
                 <Onboarding.Screen name="RecoveryCode" component={RecoveryCodeScreen} />
                 <Onboarding.Screen name="Intro" component={IntroScreen} />
                 <Onboarding.Screen name="Accounts" component={OnboardingAccountsScreen} />
@@ -116,7 +118,7 @@ export function RootNavigator() {
         ) : (
           <Root.Screen name="AppFlow">
             {() => (
-              <App.Navigator screenOptions={stack} initialRouteName={pendingCode ? 'RecoveryCode' : 'MainTabs'}>
+              <App.Navigator screenOptions={stack} initialRouteName={showCode ? 'RecoveryCode' : 'MainTabs'}>
                 <App.Screen name="MainTabs" component={MainTabs} />
                 <App.Screen name="AddTransaction" component={AddTransactionScreen} options={{ presentation: 'modal', animation: off ? 'none' : 'slide_from_bottom' }} />
                 <App.Screen name="EditTransaction" component={AddTransactionScreen} />

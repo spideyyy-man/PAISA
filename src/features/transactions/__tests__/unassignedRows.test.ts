@@ -14,6 +14,7 @@ describe('unassigned rows in Transactions', () => {
     expect(visibleUnassigned(all, { range, postedOnlyFilter: false, oldestLoaded: null }).map((x) => x.evidence.id)).toEqual(['a', 'c']);
     expect(visibleUnassigned(all, { text: 'tea', postedOnlyFilter: false, oldestLoaded: null }).map((x) => x.evidence.id)).toEqual(['a']);
     expect(visibleUnassigned(all, { text: '300.00', postedOnlyFilter: false, oldestLoaded: null })).toHaveLength(3);
+    expect(visibleUnassigned([ev('d', null, 'Shop', 125000)], { text: '1,250', postedOnlyFilter: false, oldestLoaded: null })).toHaveLength(1);
     expect(visibleUnassigned(all, { postedOnlyFilter: true, oldestLoaded: null })).toEqual([]);
     // Paginated: older captures wait for "load more"
     expect(visibleUnassigned(all, { postedOnlyFilter: false, oldestLoaded: '2026-11-10' as never }).map((x) => x.evidence.id)).toEqual(['a', 'c']);

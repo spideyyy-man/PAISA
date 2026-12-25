@@ -36,7 +36,7 @@ export async function recordReconciliation(
   const difference = subtractPaise(p.statementBalance, calculated);
   const rec: ReconciliationRecord = {
     id: ctx.ids.uuid(), accountId: p.account.id, statementDate: p.statementDate, statementBalance: p.statementBalance, calculatedBalance: calculated,
-    difference, balanceType: p.balanceType ?? 'statement', source: p.source ?? 'manual',
+    difference, balanceType: p.balanceType ?? 'statement', source: p.source ?? (p.importBatchId ? 'csv_import' : 'manual'),
     status: difference === 0 ? 'matched' : 'difference_open', adjustmentTransactionId: null, importBatchId: p.importBatchId,
     note: p.note, createdAt: ctx.clock.now(), resolvedAt: difference === 0 ? ctx.clock.now() : null,
   };
@@ -44,6 +44,9 @@ export async function recordReconciliation(
   await r.audit.record({ id: ctx.ids.uuid(), entityType: 'reconciliation', entityId: rec.id, action: 'create', after: rec, at: rec.createdAt });
   return rec;
 }
+
+/** Enough for months of daily checks, so an older statement just imported is still found. */
+const HISTORY_LIMIT = 200;
 
 /** What the screen shows: card figures as positive outstanding, like everywhere else. */
 export type ReconciliationView = ReconciliationRecord & { displayStatement: Paise; displayCalculated: Paise; displayDifference: Paise };
@@ -147,16 +150,21 @@ export function reconciliationUseCases(ctx: VaultContext) {
     return res;
   }
 
-  async function history(accountId: string): Promise<Result<{ account: Account; records: ReconciliationView[] }, AppError>> {
+  /** `lastReconciled` is the newest date whose latest check matched or was adjusted to match. */
+  async function history(accountId: string): Promise<Result<{ account: Account; records: ReconciliationView[]; lastReconciled: ReconciliationView | null }, AppError>> {
     const account = await repos.accounts.findById(accountId);
     if (!account) return err(notFound('account'));
-    return ok({ account, records: (await repos.reconciliations.history(accountId, 20)).map((rec) => view(account, rec)) });
+    const records = (await repos.reconciliations.history(accountId, HISTORY_LIMIT)).map((rec) => view(account, rec));
+    const last = records.find(
+      (rec, i) => (rec.status === 'matched' || rec.status === 'resolved_with_adjustment') && records.findIndex((x) => x.statementDate === rec.statementDate) === i,
+    );
+    return ok({ account, records, lastReconciled: last ? { ...last, stale: await repos.review.isReconciliationStale(last.id) } : null });
   }
 
-  /** The latest record per account, where it still has an open difference (Review Centre). */
+  /** The latest record per account in use, where it still has an open difference. An archived account cannot be adjusted, so its difference waits until it is unarchived. */
   async function openDifferences(): Promise<(ReconciliationView & { accountName: string })[]> {
     const out: (ReconciliationView & { accountName: string })[] = [];
-    for (const a of await repos.accounts.list({ includeArchived: true })) {
+    for (const a of await repos.accounts.list()) {
       const [latest] = await repos.reconciliations.history(a.id, 1);
       if (latest?.status === 'difference_open') out.push({ ...view(a, latest), accountName: a.name });
     }

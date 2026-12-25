@@ -1,5 +1,5 @@
 import { encodeRecoveryCode, isWellFormedRecoveryCode, lockoutMs, maskPhone, normalizePhone, normalizeRecoveryCode, passwordProblem, type PhoneE164 } from '../auth/credentials';
-import { addMonths, endOfMonth, fromLocalDateTime, isLocalDate, monthsBetween, toLocalDate, type LocalDate } from '../dates/localDate';
+import { addMonths, comparableRange, endOfMonth, fromLocalDateTime, isLocalDate, monthsBetween, toLocalDate, type LocalDate } from '../dates/localDate';
 import { decideMatch, scoreMatch, type CandidateTx } from '../matching/matchScore';
 import type { Paise } from '../money/paise';
 
@@ -54,6 +54,16 @@ describe('credentials', () => {
     expect(lockoutMs(8)).toBe(900_000);
     expect(lockoutMs(20)).toBe(3_600_000);
   });
+});
+
+it('compares only the days that have passed in both periods', () => {
+  const range = (start: string, end: string) => ({ start: d(start), end: d(end) });
+  const [nov, dec] = [range('2026-11-01', '2026-11-30'), range('2026-12-01', '2026-12-31')];
+  expect(comparableRange(dec, nov, d('2026-12-05'))).toEqual(range('2026-11-01', '2026-11-05'));
+  expect(comparableRange(dec, nov, d('2026-12-31'))).toEqual(nov);
+  expect(comparableRange(nov, range('2026-10-01', '2026-10-31'), d('2026-12-05'))).toEqual(range('2026-10-01', '2026-10-31'));
+  // 30 March has no matching day in February.
+  expect(comparableRange(range('2026-03-01', '2026-03-31'), range('2026-02-01', '2026-02-28'), d('2026-03-30'))).toEqual(range('2026-02-01', '2026-02-28'));
 });
 
 describe('matching', () => {

@@ -4,17 +4,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppState, Linking, Text, View } from 'react-native';
 import { paisaAndroid } from '../../../modules/paisa-android';
 import type { CollectionSource } from '../../application/ports/repositories';
-import { Banner, Button, Card, colors, Icon, Screen, ScreenHeader, SkeletonRows, space, Toggle, type, type IconName } from '../../design-system';
+import { Banner, Button, Card, colors, ErrorState, Icon, Screen, ScreenHeader, SkeletonRows, space, Toggle, type, type IconName } from '../../design-system';
 import { useServices, useSession } from '../../app/state/session';
 import { useQuery } from '../../app/useQuery';
 
 const COPY: Record<CollectionSource, { icon: IconName; title: string; body: string }> = {
   manual: { icon: 'pencil', title: 'Manual entry', body: 'You add transactions yourself. Always available, works offline.' },
-  csv_import: { icon: 'file-up', title: 'Bank statement import (CSV)', body: 'Import the CSV statement your bank lets you download. You review every row before anything is saved.' },
+  csv_import: { icon: 'file-up', title: 'Bank statement import (CSV or PDF)', body: 'Import the CSV or PDF statement your bank lets you download. You review every row before anything is saved.' },
   account_aggregator: {
     icon: 'landmark',
-    title: 'Bank connection (Account Aggregator)',
-    body: 'Not available in this offline build. Connecting directly to Indian banks via RBI Account Aggregator requires a regulated FIU partner and TSP backend.',
+    title: 'Bank connection',
+    body: 'Not available in this version.',
   },
   sms: {
     icon: 'message-square',
@@ -43,7 +43,7 @@ export function CollectionScreen() {
   const onboarding = useSession((s) => s.status) === 'onboarding';
   const currentUserId = useSession((s) => s.vault?.userId ?? null);
   const services = useServices();
-  const { state } = useQuery(() => services.catalog.collectionHealth(), ['collection']);
+  const { state, refetch } = useQuery(() => services.catalog.collectionHealth(), ['collection']);
   const [notifGranted, setNotifGranted] = useState<boolean | null>(null);
   const [notifOwnerId, setNotifOwnerId] = useState<string | null>(null);
   const [smsAvailable, setSmsAvailable] = useState(false);
@@ -69,6 +69,15 @@ export function CollectionScreen() {
 
   const handleToggle = async (source: CollectionSource, enabled: boolean) => {
     setError(null);
+    try {
+      await applyToggle(source, enabled);
+    } catch {
+      setError('Could not save that change. Try again.');
+    }
+    checkNativeStatus();
+  };
+
+  const applyToggle = async (source: CollectionSource, enabled: boolean) => {
     const res = await services.catalog.setCollectionEnabled(source, enabled);
     if (!res.ok) {
       setError(res.error.message);
@@ -80,7 +89,6 @@ export function CollectionScreen() {
       // Android only lets the user grant notification access on its own settings page; take them straight there.
       await paisaAndroid.openNotificationAccessSettings();
     }
-    checkNativeStatus();
   };
 
   return (
@@ -88,10 +96,13 @@ export function CollectionScreen() {
       <ScreenHeader title="Transaction collection" onBack={navigation.goBack} subtitle={onboarding ? 'Optional' : undefined} />
       <Text style={[type.body, { color: colors.grey }]}>Choose how transactions get into Paisa. Everything stays on this phone.</Text>
       {error ? <Banner tone="danger" text={error} /> : null}
-      {state.status !== 'ready' ? (
+      {state.status === 'error' ? (
+        <ErrorState message={state.message} onRetry={refetch} />
+      ) : state.status !== 'ready' ? (
         <SkeletonRows count={3} />
       ) : (
-        [...state.data].sort((a, b) => ORDER.indexOf(a.source) - ORDER.indexOf(b.source)).map((h) => {
+        // A direct bank connection cannot be switched on in this version, so it is not offered.
+        state.data.filter((h) => h.source !== 'account_aggregator' || h.enabled).sort((a, b) => ORDER.indexOf(a.source) - ORDER.indexOf(b.source)).map((h) => {
           const isNotif = h.source === 'notification' && notifAvailable;
           const smsLive = h.source === 'sms' && smsAvailable;
           const c = smsLive
@@ -101,10 +112,13 @@ export function CollectionScreen() {
               : COPY[h.source];
           const unavailable = h.source === 'notification' ? !notifAvailable : h.permissionState === 'unavailable' && !smsLive;
           const ownedByOtherProfile = Boolean((isNotif || smsLive) && notifOwnerId && currentUserId && notifOwnerId !== currentUserId);
+          const noAccess = isNotif ? notifGranted === false : smsLive && !smsGranted;
+          // The same colours as Collection health: working, a problem, off.
+          const iconColor = unavailable || ownedByOtherProfile ? colors.disabled : !h.enabled ? colors.grey : noAccess ? colors.warning : colors.lime;
           return (
             <Card key={h.source} style={{ gap: space.sm }}>
               <View style={{ flexDirection: 'row', gap: space.md, alignItems: 'flex-start' }}>
-                <Icon name={c.icon} color={unavailable || ownedByOtherProfile ? colors.disabled : colors.lime} />
+                <Icon name={c.icon} color={iconColor} />
                 <View style={{ flex: 1, gap: 4 }}>
                   <Text style={[type.cardTitle, unavailable && { color: colors.grey }]}>{c.title}</Text>
                   <Text style={type.caption}>{c.body}</Text>
@@ -157,6 +171,13 @@ export function CollectionScreen() {
           );
         })
       )}
+      {smsAvailable || notifAvailable ? (
+        <Card style={{ gap: space.sm }}>
+          <Text style={type.cardTitle}>Missing payments?</Text>
+          <Text style={type.caption}>Keep Bank SMS on as well: it catches payments an app alert misses. On Xiaomi, Oppo, Vivo and Realme phones, also open the app settings for Paisa, allow Autostart and set Battery to No restrictions.</Text>
+          <Button label="Open Android settings for Paisa" variant="secondary" icon="settings" onPress={() => void Linking.openSettings()} />
+        </Card>
+      ) : null}
       <Banner tone="info" icon="info" text="Paisa never assumes that a message or file belongs to you. Anything it cannot match with confidence is kept and waits in Pending. It does not count in any balance until you pick an account." />
     </Screen>
   );

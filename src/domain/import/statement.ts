@@ -24,6 +24,8 @@ export type ColumnMapping = {
   amount: AmountMapping;
   reference: number | null;
   balance: number | null;
+  /** The file's headings when this was saved; it is reused only for a file with the same ones. */
+  columns?: string[];
 };
 
 export type ParsedRow = {
@@ -71,6 +73,54 @@ export function parseStatementDate(text: string, format: DateFormat): LocalDate 
   });
   const iso = `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   return isLocalDate(iso) ? iso : null;
+}
+
+const isDate = (text: string) => DATE_FORMATS.some((f) => parseStatementDate(text, f) !== null);
+
+/** The one format that reads every date in the column (other cells are ignored), or null when none does. */
+export function detectDateFormat(cells: readonly string[]): { format: DateFormat; ambiguous: boolean } | null {
+  const dates = cells.filter(isDate);
+  const fits = dates.length ? DATE_FORMATS.filter((f) => dates.every((t) => parseStatementDate(t, f) !== null)) : [];
+  // DD/MM comes before MM/DD in the list, so it wins when both fit.
+  return fits.length ? { format: fits[0]!, ambiguous: fits.includes('DD/MM/YYYY') && fits.includes('MM/DD/YYYY') } : null;
+}
+
+/** Banks print name, address and period lines above the table: the row holding its headings, or 0 when none looks like one. */
+export function headerIndex(rows: readonly (readonly string[])[]): number {
+  const i = rows
+    .slice(0, 40)
+    .findIndex((r) => !r.some(isDate) && r.some((c, d) => /date/i.test(c) && r.some((x, j) => j !== d && /narrat|desc|partic|remark|detail|debit|withdraw|amount/i.test(x))));
+  return Math.max(0, i);
+}
+
+/** Starting column for every question the mapping step asks; `kind` says which amount columns are used. */
+export type ColumnGuess = {
+  date: number; description: number; kind: AmountMapping['kind']; amount: number; debit: number; credit: number; type: number;
+  reference: number | null; balance: number | null;
+};
+
+/** `sample` is the first data rows: a Dr/Cr column is told by its values, since "Transaction Type" often holds UPI or NEFT. */
+export function guessColumns(cols: readonly string[], sample: readonly (readonly string[])[]): ColumnGuess {
+  const find = (re: RegExp, not = /$^/) => cols.findIndex((c) => re.test(c) && !not.test(c));
+  const or = (i: number, fallback: number) => (i >= 0 ? i : Math.max(0, Math.min(fallback, cols.length - 1)));
+  const optional = (i: number) => (i >= 0 ? i : null);
+  const debit = find(/withdraw|debit|\bdr\b/i, /bal/i);
+  const credit = find(/deposit|credit|\bcr\b/i, /bal/i);
+  const type = cols.findIndex((_, i) => {
+    const values = sample.map((r) => (r[i] ?? '').trim()).filter(Boolean);
+    return values.length > 0 && values.every((v) => /^(dr|cr|d|c|debit|credit|withdrawal|deposit)\.?$/i.test(v));
+  });
+  return {
+    date: or(find(/date/i), 0),
+    description: or(find(/narrat|desc|partic|remark|detail/i), 1),
+    kind: debit >= 0 && credit >= 0 && debit !== credit ? 'split' : type >= 0 ? 'dr_cr' : 'signed',
+    amount: or(find(/amount|amt|value/i, /dat|bal/i), 2),
+    debit: or(debit, 2),
+    credit: or(credit, 3),
+    type: or(type, 3),
+    reference: optional(find(/\bref|utr|chq|cheque|(txn|transaction)\s*(id|no|num)/i, /date/i)),
+    balance: optional(find(/bal/i)),
+  };
 }
 
 const cell = (cells: readonly string[], i: number | null) => (i === null ? '' : (cells[i] ?? '').trim());

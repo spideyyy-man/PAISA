@@ -19,15 +19,16 @@ export function WelcomeScreen({ navigation }: AuthScreen<'Welcome'>) {
       <View style={styles.mark}>
         <Icon name="wallet" color={colors.onLime} size={32} />
       </View>
-      <Text style={[type.page, styles.title]}>Every rupee,{'\n'}accounted for.</Text>
+      <Text style={[type.page, styles.title]} accessibilityRole="header">Every rupee,{'\n'}accounted for.</Text>
       <Text style={[type.body, { color: colors.grey }]}>
         Paisa tracks your accounts, cards and cash on this phone. There is no cloud and no online account: your data stays here, encrypted, and only you can unlock it.
       </Text>
       <View style={styles.points}>
         {[
+          ['message-square', 'Can record payments from bank SMS and alerts, only if you turn it on'],
           ['lock', 'Encrypted on this device'],
           ['users', 'Separate, private space for each person who uses this phone'],
-          ['wifi', 'Works fully offline'],
+          ['wifi-off', 'Works fully offline'],
         ].map(([icon, text]) => (
           <View key={text} style={styles.point}>
             <Icon name={icon!} color={colors.lime} size={20} />

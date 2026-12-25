@@ -21,7 +21,7 @@ Main navigation: five tab-bar items (Home, Transactions, **Add**, Accounts, Anal
 | S10 | Setup introduction | `Onboarding/Intro` | stack | Live |
 | S11 | Add accounts | `Onboarding/Accounts` | stack (uses S41 form) | Live |
 | S12 | Payment source mapping | `Onboarding/PaymentSources` | stack | Live |
-| S13 | Collection preferences | `Onboarding/Collection` | stack | Live (manual + CSV; SMS/notification shown as unavailable) |
+| S13 | Transaction collection | `Onboarding/Collection` | stack | Live (manual + CSV; SMS/notification shown as unavailable) |
 | S14 | Review configuration | `Onboarding/Review` | stack | Live |
 | S15 | Setup completion | `Onboarding/Done` | stack | Live |
 | **Home** |||||
@@ -63,7 +63,7 @@ Main navigation: five tab-bar items (Home, Transactions, **Add**, Accounts, Anal
 | S73 | Change password | `Settings/ChangePassword` | stack | Live |
 | S74 | Categories | `Settings/Categories` | stack | Live |
 | S75 | Category form | `CategoryForm` | bottom sheet | Live |
-| S76 | Collection preferences | `Settings/Collection` | stack (reuses S13 body) | Live |
+| S76 | Transaction collection | `Settings/Collection` | stack (reuses S13 body) | Live |
 | S77 | Collection health | `Settings/CollectionHealth` | stack | Live |
 | S78 | App preferences (privacy default, reduced motion, auto-lock, week start) | `Settings/Preferences` | stack | Live |
 | S79 | About (version, local-only explanation, licences) | `Settings/About` | stack | Live |

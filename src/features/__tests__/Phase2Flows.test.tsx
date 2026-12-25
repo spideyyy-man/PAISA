@@ -117,6 +117,7 @@ describe('Phase 2 UI flows (Steps 2–4: Import, Review, Reconcile, Backup/Resto
     const u3 = await renderUi(<TransactionDetailsScreen navigation={nav3.nav} route={{ key: 'TransactionDetails', name: 'TransactionDetails', params: { id: existingSwiggy.value.id } } as never} />);
     await waitFor(() => expect(screen.getByText(/Linked statement row/i)).toBeTruthy());
     await fireEvent.press(screen.getByRole('button', { name: 'Unlink' }));
+    await fireEvent.press(screen.getByRole('button', { name: 'Unlink entry' }));
     await waitFor(() => expect(screen.queryByText(/Linked statement row/i)).toBeNull());
     await u3.unmount();
   });
@@ -137,6 +138,10 @@ describe('Phase 2 UI flows (Steps 2–4: Import, Review, Reconcile, Backup/Resto
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Record adjustment' })).toBeTruthy(), { timeout: 3000 });
     await fireEvent.press(screen.getByRole('button', { name: 'Record adjustment' }));
+    // Nothing changes until the user confirms it.
+    const before = await v.accounts.get(sbi.value.id);
+    expect(before.ok && before.value.calculated).toBe(2500000);
+    await fireEvent.press(screen.getByRole('button', { name: 'Record' }));
 
     await waitFor(async () => {
       const acct = await v.accounts.get(sbi.value.id);
@@ -191,6 +196,9 @@ describe('Phase 2 UI flows (Steps 2–4: Import, Review, Reconcile, Backup/Resto
 
     await fireEvent.changeText(screen.getByLabelText('Backup password or recovery code'), 'green-mango-42');
     await fireEvent.changeText(screen.getByLabelText('New password for this phone'), 'new-papaya-55');
+    await fireEvent.press(screen.getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(screen.getAllByText('The passwords do not match.').length).toBeGreaterThan(0));
+    await fireEvent.changeText(screen.getByLabelText('Confirm new password'), 'new-papaya-55');
     await fireEvent.press(screen.getByRole('button', { name: 'Restore backup' }));
 
     await waitFor(() => expect(useSession.getState().vault?.displayName).toBe('Asha'), { timeout: 3000 });

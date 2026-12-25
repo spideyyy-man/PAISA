@@ -71,6 +71,18 @@ describe('merchant memory', () => {
     expect(await v.catalog.merchantMemoryFor('Swiggy')).toMatchObject({ targetType: 'transfer', counterpartyAccountId: sbi.value.id, confirms: 1 });
   });
 
+  test('what was remembered for money out does not switch off the name guess for money in', async () => {
+    const { v } = await vaultWithUnclassified();
+    const sbi = await v.accounts.create({ name: 'SBI', kind: 'savings', openingBalance: 0, openingBalanceDate: '2026-11-01' });
+    if (!sbi.ok) throw new Error('setup');
+    await v.catalog.recordMerchantMemory('Acme Salary', { targetType: 'expense', categoryId: await v.category('Shopping'), counterpartyAccountId: null });
+    // No account named, and two to choose from: it waits as evidence, which is where Pending guesses.
+    const out = await v.ingestion.ingestObservation({ source: 'notification', packageName: 'com.google.android.apps.nbu.paisa.user', title: 'Payment received', rawText: 'Received ₹900.00 from Acme Salary', occurredAt: Date.parse('2026-11-20T10:15:00+05:30') });
+    expect(out.ok).toBe(true);
+    const item = (await v.pending.list()).find((p) => p.kind === 'evidence');
+    expect(item).toMatchObject({ direction: 'credit', targetType: 'income', categoryId: await v.category('Salary') });
+  });
+
   test('a deleted category drops out of suggestions instead of pre-filling a dead target', async () => {
     const { v, tx } = await vaultWithUnclassified();
     const food = await v.category('Food & Dining');

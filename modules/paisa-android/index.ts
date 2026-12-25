@@ -10,8 +10,11 @@ export type NativeNotificationEvent = {
   parserVersion: string;
 };
 
-/** Counts only: queued events, quarantined unreadable records, events refused while the queue was full. */
-export type NativeSpoolHealth = { pending: number; quarantined: number; overflowDropped: number };
+/**
+ * Counts only: queued events, quarantined unreadable records, events refused while the queue was full or that could not be stored.
+ * `connected` is false when Android is not delivering notifications even though access is granted; allow a few seconds after opening Paisa.
+ */
+export type NativeSpoolHealth = { pending: number; quarantined: number; overflowDropped: number; failed: number; connected: boolean };
 
 export type NativePdfText = { status: 'ok'; text: string } | { status: 'password_required' | 'wrong_password' | 'too_large' | 'unreadable' };
 
@@ -25,6 +28,8 @@ export type NativeSharePayload = {
   fileUri: string | null;
   fileSizeBytes: number | null;
   receivedAt: number;
+  /** Files in the share; only the first is kept. */
+  sharedCount?: number;
 };
 
 /** Compact label of how a transaction was captured. Drives the user-facing notification copy. */
@@ -54,13 +59,16 @@ export type NativeTrackedEvent = {
 };
 
 type NativeModuleShape = {
+  addListener(event: 'onCapture', listener: () => void): { remove(): void };
   isNotificationAccessEnabled(): Promise<boolean>;
   openNotificationAccessSettings(): Promise<boolean>;
   getNotificationOwnerUserId(): Promise<string | null>;
   setNotificationOwnerUserId(userId: string | null): Promise<void>;
+  setCaptureSources(sms: boolean, notification: boolean): Promise<void>;
   drainNotificationSpool(userId: string): Promise<NativeNotificationEvent[]>;
   acknowledgeNotificationSpool(userId: string, eventIds: string[]): Promise<void>;
   getNotificationSpoolHealth(userId: string): Promise<NativeSpoolHealth | null>;
+  clearNotificationLossCounters(userId: string): Promise<void>;
   purgeNotificationSpool(userId: string): Promise<void>;
   extractPdfText(uri: string, password: string | null): Promise<NativePdfText>;
   getPendingShare(): Promise<NativeSharePayload | null>;
@@ -102,6 +110,15 @@ export const paisaAndroid = {
   setNotificationOwnerUserId: async (userId: string | null): Promise<void> => {
     if (native) await native.setNotificationOwnerUserId(userId);
   },
+  /** Which sources are switched on in Paisa; the other is not read or stored. Both are on until this is first called. */
+  setCaptureSources: async (sources: { sms: boolean; notification: boolean }): Promise<void> => {
+    if (native) await native.setCaptureSources(sources.sms, sources.notification);
+  },
+  /** Runs when a payment is caught while Paisa is running; returns the unsubscribe function. */
+  addCaptureListener: (listener: () => void): (() => void) => {
+    const sub = native?.addListener('onCapture', listener);
+    return () => sub?.remove();
+  },
   drainNotificationSpool: async (userId: string): Promise<NativeNotificationEvent[]> =>
     native && userId.trim() ? native.drainNotificationSpool(userId) : [],
   acknowledgeNotificationSpool: async (userId: string, eventIds: string[]): Promise<void> => {
@@ -109,6 +126,10 @@ export const paisaAndroid = {
   },
   getNotificationSpoolHealth: async (userId: string): Promise<NativeSpoolHealth | null> =>
     native && userId.trim() ? native.getNotificationSpoolHealth(userId) : null,
+  /** Sets `overflowDropped` and `failed` back to 0 once the user has read the warning; queued and quarantined records stay. */
+  clearNotificationLossCounters: async (userId: string): Promise<void> => {
+    if (native && userId.trim()) await native.clearNotificationLossCounters(userId);
+  },
   purgeNotificationSpool: async (userId: string): Promise<void> => {
     if (native && userId.trim()) await native.purgeNotificationSpool(userId);
   },

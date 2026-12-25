@@ -4,7 +4,7 @@ import { isLocalDate } from '../domain/dates/localDate';
 import { MAX_PAISE } from '../domain/money/paise';
 import { TX_STATUSES } from '../domain/transactions/transaction';
 
-export const id = z.string().length(36, 'Missing selection.');
+export const id = z.string({ error: 'Choose one.' }).length(36, 'Choose one.');
 export const optionalId = id.nullish().transform((v) => v ?? null);
 
 /** Integer paise. Forms parse text with parsePaise first; this re-checks the number at the boundary. */

@@ -33,7 +33,7 @@ export function SettingsScreen({ navigation }: AppScreen<'Settings'>) {
       <Card>
         <ListRow icon="layers" title="Transaction collection" onPress={() => navigation.navigate('Collection')} />
         <ListRow icon="activity" title="Collection health" onPress={() => navigation.navigate('CollectionHealth')} />
-        <ListRow icon="list-checks" title="Needs attention" onPress={() => navigation.navigate('MainTabs', { screen: 'Transactions', params: { nonce: Date.now(), filters: { types: ['unclassified_incoming', 'unclassified_outgoing'], label: 'Needs your attention' } } })} />
+        <ListRow icon="list-checks" title="Needs attention" onPress={() => navigation.navigate('Notifications')} />
         <ListRow icon="file-up" title="Import a statement" onPress={() => navigation.navigate('ImportStatement')} />
         <ListRow icon="history" title="Import history" onPress={() => navigation.navigate('ImportHistory')} />
         <ListRow icon="hard-drive-download" title="Backup" onPress={() => navigation.navigate('Backup')} />
@@ -45,7 +45,7 @@ export function SettingsScreen({ navigation }: AppScreen<'Settings'>) {
 
       <SectionHeader title="App" />
       <Card>
-        <ListRow icon="settings" title="Preferences" detail="Privacy, motion, auto-lock" onPress={() => navigation.navigate('Preferences')} />
+        <ListRow icon="settings" title="Preferences" detail="Hide amounts, motion, automatic filing, reminder" onPress={() => navigation.navigate('Preferences')} />
         <ListRow icon="info" title="About Paisa" onPress={() => navigation.navigate('About')} />
       </Card>
 

@@ -38,12 +38,13 @@ Notes:
 3. Derive both KEKs and wrap the DEK twice.
 4. Create and migrate the vault, write `vault_meta`, seed categories.
 5. Insert the `users` row in **one registry transaction**. If any step fails, delete the half-created vault file.
-6. Show the recovery code once, with these choices: copy, or save it as a text file through the system file picker (the user chooses where). The user must re-type 4 random characters of it before continuing. The app never displays it again (regenerating one requires the password, P2).
+6. Show the recovery code once. The user must save it as a text file through the system folder picker, or re-type its 3rd group before continuing. If neither happens, the encrypted registry remembers only that the code is unsaved, and Paisa asks for the password and makes a new code at the next start. While the code shows, FLAG_SECURE is always on. The app never displays it again (regenerating one requires the password).
 
 ## 4. Sign-in, Remember Me, rate limiting
 
 - Sign-in: look up by phone. If `locked_until > now` → `LockedOut` with a countdown. Otherwise derive the KEK and unwrap. On failure, `failed_attempts++`. On success, reset the counter.
-- Delay schedule after consecutive failures: 1–4 → none; 5 → 30 s; 6 → 1 min; 7 → 5 min; 8 → 15 min; ≥ 9 → 1 h each. The lock lives in the registry, so restarting the app doesn't clear it. [L] An attacker with root can reset it; Argon2 cost is the real defence.
+- Delay schedule after consecutive failures: 1–4 → none; 5 → 30 s; 6 → 1 min; 7 → 5 min; 8 → 15 min; ≥ 9 → 1 h each. The lock lives in the registry, so restarting the app doesn't clear it. The message says how long to wait, also on the attempt that starts the lock. [L] An attacker with root can reset it; Argon2 cost is the real defence.
+- Wrong recovery codes have their own counter with the same schedule, so a locked password never blocks recovery. Mistyped codes (wrong length or letters) are not counted.
 - Unknown phone and wrong password give the **same** message ("Phone number or password is incorrect") and take similar time (a dummy Argon2 run for an unknown phone).
 - **Remember Me on:** store the DEK copy in secure store, plus a `user_sessions` row with a 30-day expiry that slides on use. Launch: a valid session → unlock without the password.
 - **Remember Me off:** the DEK is only in memory. Process death → sign-in required.
@@ -54,7 +55,8 @@ Notes:
 
 - Auto-lock: after 5 minutes in background (setting: 1/5/15/30 min) the app returns to a lock screen. With Remember Me the lock screen offers "Continue as <name>" (one tap, P1; fingerprint later). Without it, password. [D]
 - Privacy mode hides all amounts (`₹ ••••`) across the app. It is toggled from Home and persisted per user.
-- Hide app content in Recents (FLAG_SECURE) is a setting, **on by default**, so screenshots are also blocked while it is on. [D, P2 native toggle; documented in Settings]
+- Hide app content in Recents (FLAG_SECURE) is a setting, **off by default**; screenshots are also blocked while it is on. It is always on while a recovery code shows. [D, P2 native toggle; documented in Settings]
+- Capture files on this phone: the `.seen` file beside each profile's queue holds only SHA-256 ids of caught events and is deleted with the profile. `paisa_capture_sources.txt` holds only which sources are on. Amounts used to pair two announcements of one payment are removed once older than 2 minutes, at the next capture or next queue read, and on profile deletion.
 - Logs: the logger redacts amounts, phone numbers, references and raw evidence text. No analytics or crash SDKs that send data off device. [D]
 
 ## 6. Recovery (offline) [R]

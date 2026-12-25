@@ -1,11 +1,7 @@
-import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View, type TextStyle } from 'react-native';
-import { Easing, useAnimatedReaction, useSharedValue, withTiming } from 'react-native-reanimated';
-import { scheduleOnRN } from 'react-native-worklets';
-import { formatPaise, speakPaise, type Paise } from '../../domain/money/paise';
+import { StyleSheet, Text, type TextStyle } from 'react-native';
+import { formatPaise, parsePaise, speakPaise, type Paise } from '../../domain/money/paise';
 import { usePreferences } from '../../app/state/preferences';
-import { useMotionOff } from '../motion';
-import { colors, motion, space, type } from '../tokens';
+import { colors, space, type } from '../tokens';
 import { Card } from './layout';
 
 /** Formatted and spoken amounts that honour "Hide amounts", for places that cannot use MoneyText. */
@@ -17,38 +13,27 @@ export function useMoney() {
   };
 }
 
-type Tone = 'income' | 'expense' | 'transfer' | 'neutral';
+/** How typed text was read ("₹12,34,567"), for amounts where a slip is easy to miss: ₹1,000 or more, or typed with a comma. */
+export function amountEcho(text: string, { allowNegative = true }: { allowNegative?: boolean } = {}): string | null {
+  const p = parsePaise(text, { allowNegative });
+  return p.ok && (Math.abs(p.value) >= 100_000 || text.includes(',')) ? formatPaise(p.value, { compactZeroPaise: true }) : null;
+}
 
-const toneColor: Record<Tone, string> = { income: colors.lime, expense: colors.white, transfer: colors.grey, neutral: colors.white };
+type Tone = 'income' | 'expense' | 'transfer' | 'neutral' | 'warning';
+
+const toneColor: Record<Tone, string> = { income: colors.lime, expense: colors.white, transfer: colors.grey, neutral: colors.white, warning: colors.warning };
 
 /**
- * The only way amounts render: exact formatting, sign, privacy mask, tabular figures, spoken label.
- * `countUp` animates from 0 to the real value once, after data loaded (never shows a temporary 0 as data).
+ * The only way amounts render: exact formatting, sign, privacy mask, spoken label.
+ * Colour comes from `tone` only: `style` sets size and layout (every `type.*` token carries its own colour).
  */
-export function MoneyText({ value, sign = 'auto', tone = 'neutral', style, countUp, compact, prefix }: { value: Paise; sign?: 'auto' | 'always' | 'none'; tone?: Tone; style?: TextStyle; countUp?: boolean; compact?: boolean; prefix?: string }) {
+export function MoneyText({ value, sign = 'auto', tone = 'neutral', style, compact, prefix }: { value: Paise; sign?: 'auto' | 'always' | 'none'; tone?: Tone; style?: TextStyle; compact?: boolean; prefix?: string }) {
   const hidden = usePreferences((s) => s.privacyMode);
-  const off = useMotionOff();
-  const animate = countUp && !off && !hidden && value !== 0;
-  const [shown, setShown] = useState<number>(animate ? 0 : value);
-  const sv = useSharedValue(animate ? 0 : value);
-
-  useEffect(() => {
-    sv.set(animate ? withTiming(value, { duration: motion.count, easing: Easing.out(Easing.cubic) }) : value);
-  }, [value, animate, sv]);
-
-  useAnimatedReaction(
-    () => Math.round(sv.value),
-    (v, prev) => {
-      if (animate && v !== prev) scheduleOnRN(setShown, v);
-    },
-  );
-
-  const display = (animate ? shown : value) as Paise;
-  const text = hidden ? '₹ ••••' : `${prefix ?? ''}${formatPaise(display, { sign, compactZeroPaise: compact })}`;
+  const text = `${prefix ?? ''}${hidden ? '₹ ••••' : formatPaise(value, { sign, compactZeroPaise: compact })}`;
   return (
     <Text
-      style={[type.bodyMoney, { color: toneColor[tone] }, style]}
-      accessibilityLabel={hidden ? 'Amount hidden' : `${prefix ?? ''}${speakPaise(value)}`}
+      style={[type.bodyMoney, style, { color: toneColor[tone] }]}
+      accessibilityLabel={hidden && !prefix ? 'Amount hidden' : `${prefix ?? ''}${hidden ? 'amount hidden' : speakPaise(value)}`}
       numberOfLines={1}
       adjustsFontSizeToFit
     >
@@ -66,9 +51,9 @@ export function MetricCard({ label, value, tone, note, onPress }: { label: strin
       {isCount ? (
         <Text style={type.metric}>{String(value)}</Text>
       ) : (
-        <MoneyText value={value as Paise} tone={tone} style={type.metric} countUp compact />
+        <MoneyText value={value as Paise} tone={tone} style={type.metric} compact />
       )}
-      {note ? <Text style={[type.caption, { fontSize: 11 }]}>{note}</Text> : <View style={{ height: 14 }} />}
+      <Text style={type.caption}>{note ?? ' '}</Text>
     </Card>
   );
 }

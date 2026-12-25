@@ -76,8 +76,9 @@ export class SqlAccountRepository implements AccountRepository {
     return r ? toAccount(r) : null;
   }
 
+  /** `last4` may be only the last 3 digits: some banks print no more than that. */
   async findByLast4(last4: string) {
-    const rows = await this.db.all<AccountRow>('SELECT * FROM accounts WHERE last4 = ? AND archived_at IS NULL', [last4]);
+    const rows = await this.db.all<AccountRow>('SELECT * FROM accounts WHERE substr(last4, -?) = ? AND archived_at IS NULL', [last4.length, last4]);
     return rows.map(toAccount);
   }
 
@@ -221,7 +222,12 @@ export class SqlCategoryRepository implements CategoryRepository {
   }
 
   async findSystem(kind: CategoryKind, name: string) {
-    const r = await this.db.get<CategoryRow>('SELECT * FROM categories WHERE kind = ? AND is_system = 1 AND name = ?', [kind, name]);
+    // Older versions let people rename built-in rows; their seeded order still tells them apart (Bank charges comes before Uncategorised).
+    const r = await this.db.get<CategoryRow>(
+      `SELECT * FROM categories WHERE kind = ? AND is_system = 1
+        ORDER BY (name = ?) DESC, CASE WHEN ? = 'Bank charges' THEN display_order ELSE -display_order END LIMIT 1`,
+      [kind, name, name],
+    );
     return r ? toCategory(r) : null;
   }
 }
@@ -325,11 +331,14 @@ export class SqlAuditRepository implements AuditRepository {
   }
 
   async forEntity(entityType: string, entityId: string) {
-    const rows = await this.db.all<{ action: never; reason: string | null; created_at: number }>(
-      'SELECT action, reason, created_at FROM audit_events WHERE entity_type = ? AND entity_id = ? ORDER BY created_at, rowid',
+    const rows = await this.db.all<{ action: never; reason: string | null; created_at: number; before_json: string | null; after_json: string | null }>(
+      'SELECT action, reason, created_at, before_json, after_json FROM audit_events WHERE entity_type = ? AND entity_id = ? ORDER BY created_at, rowid',
       [entityType, entityId],
     );
-    return rows.map((r) => ({ action: r.action, reason: r.reason, at: r.created_at }));
+    return rows.map((r) => ({
+      action: r.action, reason: r.reason, at: r.created_at,
+      before: r.before_json ? JSON.parse(r.before_json) : null, after: r.after_json ? JSON.parse(r.after_json) : null,
+    }));
   }
 }
 
@@ -381,19 +390,32 @@ export class SqlCollectionRepository implements CollectionRepository {
   }
 }
 
+/**
+ * FINANCIAL_RULES §2.1 as of the statement date, against the balance that once matched (r = record, a = account).
+ * A payment made and recorded after a same-day check does not undo it.
+ */
+const RECONCILIATION_STALE = `(r.status IN ('matched','resolved_with_adjustment') AND r.statement_balance_paise <> a.opening_balance_paise + COALESCE((
+  SELECT SUM(le.amount_paise) FROM ledger_entries le JOIN transactions t ON t.id = le.transaction_id
+   WHERE le.account_id = a.id AND t.status = 'completed' AND t.deleted_at IS NULL
+     AND t.occurred_local_date BETWEEN a.opening_balance_date AND r.statement_date
+     AND NOT (t.occurred_at > COALESCE(r.resolved_at, r.created_at) AND t.created_at > COALESCE(r.resolved_at, r.created_at))), 0))`;
+
 export class SqlReviewRepository implements ReviewRepository {
   constructor(private db: SqlExecutor) {}
 
   async counts() {
     const r = await this.db.get<{ a: number; b: number; c: number; d: number; e: number }>(
       `SELECT (SELECT count(*) FROM transaction_evidence e WHERE e.state IN ('new','needs_review')
-                  AND NOT EXISTS (SELECT 1 FROM match_candidates c WHERE c.evidence_id = e.id AND c.status = 'open')) AS a,
+                  AND NOT EXISTS (SELECT 1 FROM match_candidates c JOIN transactions t ON t.id = c.transaction_id AND t.deleted_at IS NULL
+                                   WHERE c.evidence_id = e.id AND c.status = 'open')) AS a,
               (SELECT count(DISTINCT c.evidence_id) FROM match_candidates c JOIN transaction_evidence e ON e.id = c.evidence_id
+                  JOIN transactions t ON t.id = c.transaction_id AND t.deleted_at IS NULL
                   WHERE c.status = 'open' AND e.state IN ('new','needs_review')) AS b,
               (SELECT count(*) FROM transactions WHERE needs_review = 1 AND deleted_at IS NULL) +
               (SELECT count(*) FROM transactions WHERE status = 'unknown' AND deleted_at IS NULL AND needs_review = 0) AS c,
               (SELECT count(*) FROM reconciliation_records r WHERE status = 'difference_open'
-                  AND r.rowid = (SELECT x.rowid FROM reconciliation_records x WHERE x.account_id = r.account_id ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)) AS d,
+                  AND r.account_id IN (SELECT id FROM accounts WHERE archived_at IS NULL)
+                  AND r.rowid = (SELECT x.rowid FROM reconciliation_records x WHERE x.account_id = r.account_id ORDER BY x.statement_date DESC, x.created_at DESC, x.rowid DESC LIMIT 1)) AS d,
               (SELECT count(*) FROM transactions WHERE type IN ('unclassified_incoming','unclassified_outgoing') AND deleted_at IS NULL) AS e`,
     );
     return { unmatchedEvidence: r?.a ?? 0, openDuplicates: r?.b ?? 0, transactionsNeedingReview: r?.c ?? 0, reconciliationDifferences: r?.d ?? 0, unclassified: r?.e ?? 0 };
@@ -411,14 +433,23 @@ export class SqlReviewRepository implements ReviewRepository {
   }
 
   async latestReconciliations() {
-    const rows = await this.db.all<{ account_id: string; statement_date: string; statement_balance_paise: number; difference_paise: number; status: never }>(
-      `SELECT account_id, statement_date, statement_balance_paise, difference_paise, status FROM reconciliation_records r
-        WHERE r.rowid = (SELECT x.rowid FROM reconciliation_records x WHERE x.account_id = r.account_id ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)`,
+    const rows = await this.db.all<{ account_id: string; statement_date: string; statement_balance_paise: number; difference_paise: number; status: never; stale: number }>(
+      `SELECT r.account_id, r.statement_date, r.statement_balance_paise, r.difference_paise, r.status, ${RECONCILIATION_STALE} AS stale
+         FROM reconciliation_records r JOIN accounts a ON a.id = r.account_id
+        WHERE r.rowid = (SELECT x.rowid FROM reconciliation_records x WHERE x.account_id = r.account_id ORDER BY x.statement_date DESC, x.created_at DESC, x.rowid DESC LIMIT 1)`,
     );
     return rows.map((r) => ({
       accountId: r.account_id, statementDate: r.statement_date as LocalDate, statementBalance: r.statement_balance_paise as Paise,
-      difference: r.difference_paise as Paise, status: r.status,
+      difference: r.difference_paise as Paise, status: r.status, stale: r.stale === 1,
     }));
+  }
+
+  async isReconciliationStale(id: string) {
+    const r = await this.db.get<{ stale: number }>(
+      `SELECT ${RECONCILIATION_STALE} AS stale FROM reconciliation_records r JOIN accounts a ON a.id = r.account_id WHERE r.id = ?`,
+      [id],
+    );
+    return r?.stale === 1;
   }
 
   async backups(limit: number) {

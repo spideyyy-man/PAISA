@@ -99,6 +99,7 @@ object TransactionNotifier {
 
       val builder = NotificationCompat.Builder(context, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_stat_paisa)
+        .setColor(PAISA_LIME)
         .setContentTitle(title(event))
         .setContentText(text(event))
         .setStyle(NotificationCompat.BigTextStyle().bigText(text(event)))
@@ -114,6 +115,7 @@ object TransactionNotifier {
         builder.setPublicVersion(
           NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_paisa)
+            .setColor(PAISA_LIME)
             .setContentTitle("Paisa")
             .setContentText(publicText)
             .build(),
